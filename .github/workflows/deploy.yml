@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SERVER: root@109.66.245.122
+  SERVER: root@62.132.3.56
   # Публичный ключ сервера. При смене IP проверяем, что это та же машина.
   SERVER_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIGex7bRI7Vo4ynk0ICeYimOAgwhGXIucCswg5VWhtF
   APP_DIR: /opt/count-kcal-bot
@@ -70,6 +70,21 @@ jobs:
       - name: Verify bot server
         run: ssh "$SERVER" "cd $APP_DIR && test -f .env && docker compose ps --services --status running | grep -Fx bot"
 
+      # getMe только проверяет имя работающего бота, не забирая его обновления.
+      - name: Verify Telegram bot identity
+        run: |
+          ssh "$SERVER" "cd $APP_DIR && docker compose exec -T bot node --input-type=module" <<'JS'
+          import { Bot } from 'grammy';
+          try {
+            const api = new Bot(process.env.BOT_TOKEN).api;
+            const me = await api.getMe(AbortSignal.timeout(15000));
+            if (me.username !== 'count_kcal_bot') process.exit(1);
+          } catch {
+            console.error('Не удалось проверить имя бота через Telegram');
+            process.exit(1);
+          }
+          JS
+
       # Только то, что нужно для сборки образа. --delete чистит лишнее лишь внутри src/ и scripts/,
       # поэтому .env, который лежит только на сервере, rsync не тронет.
       - name: Deploy files
@@ -114,7 +129,7 @@ jobs:
               if docker logs --tail 100 "$id" 2>&1 | grep -q 'Бот запущен как @'; then break; fi
               sleep 2
             done
-            docker logs --tail 100 "$id" 2>&1 | grep -F 'Бот запущен как @'
+            docker logs --tail 100 "$id" 2>&1 | grep -F 'Бот запущен как @count_kcal_bot,'
             sleep 5
             test "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$id")" = 'true 0'
             docker compose exec -T bot node --input-type=module -e '
@@ -126,3 +141,17 @@ jobs:
               db.close();
             '
           REMOTE
+
+      - name: Verify Telegram menu command
+        run: |
+          ssh "$SERVER" "cd $APP_DIR && docker compose exec -T bot node --input-type=module" <<'JS'
+          import { Bot } from 'grammy';
+          try {
+            const api = new Bot(process.env.BOT_TOKEN).api;
+            const commands = await api.getMyCommands({}, AbortSignal.timeout(15000));
+            if (!commands.some(item => item.command === 'vl')) process.exit(1);
+          } catch {
+            console.error('Не удалось проверить наличие команды /vl в Telegram');
+            process.exit(1);
+          }
+          JS
