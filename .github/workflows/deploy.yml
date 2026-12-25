@@ -11,7 +11,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SERVER: root@62.132.3.59
+  SERVER: root@109.66.245.122
+  # Публичный ключ сервера. При смене IP проверяем, что это та же машина.
+  SERVER_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIGex7bRI7Vo4ynk0ICeYimOAgwhGXIucCswg5VWhtF
   APP_DIR: /opt/count-kcal-bot
 
 jobs:
@@ -49,24 +51,78 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup SSH key
+        env:
+          DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
+          umask 077
           mkdir -p ~/.ssh
-          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          echo "StrictHostKeyChecking=no" >> ~/.ssh/config
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          printf '%s %s\n' "${SERVER#*@}" "$SERVER_HOST_KEY" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<'SSH'
+          Host *
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 15
+          SSH
+
+      - name: Verify bot server
+        run: ssh "$SERVER" "cd $APP_DIR && test -f .env && docker compose ps --services --status running | grep -Fx bot"
 
       # Только то, что нужно для сборки образа. --delete чистит лишнее лишь внутри src/ и scripts/,
       # поэтому .env, который лежит только на сервере, rsync не тронет.
       - name: Deploy files
         run: |
           rsync -az --delete \
-            -e "ssh -i ~/.ssh/deploy_key" \
+            -e ssh \
             Dockerfile compose.yaml .dockerignore package.json package-lock.json src scripts \
             "$SERVER:$APP_DIR/"
 
-      # Образ собирается, пока старый бот работает; потом compose останавливает его и запускает новый.
-      # prune удаляет образы прошлых сборок, иначе они копились бы на диске.
-      - name: Restart bot
+      # До успешной сборки и резервного копирования старый бот продолжает работать.
+      - name: Build and back up SQLite
         run: |
-          ssh -i ~/.ssh/deploy_key "$SERVER" \
-            "cd $APP_DIR && docker compose up -d --build && docker image prune -f"
+          ssh "$SERVER" "cd $APP_DIR && bash -se" <<'REMOTE'
+            docker compose build bot
+            schema=$(docker compose exec -T bot node -e '
+              const { DatabaseSync } = require("node:sqlite");
+              const db = new DatabaseSync(process.env.DB_PATH, {readOnly: true});
+              console.log(db.prepare("PRAGMA user_version").get().user_version);
+              db.close();
+            ')
+            [[ "$schema" =~ ^[0-9]+$ ]]
+            tmp="/tmp/predeploy-$$"
+            docker compose exec -T bot node scripts/backup-db.ts "$tmp"
+            umask 077
+            dst=/var/backups/count-kcal-bot
+            mkdir -p "$dst"
+            stage=$(mktemp -d "$dst/.before-deploy.XXXXXXXX")
+            docker compose cp "bot:$tmp/." "$stage/"
+            test -s "$stage"/kcal-*.db
+            chmod 600 "$stage"/kcal-*.db
+            mv "$stage"/kcal-*.db "$dst/before-deploy-v$schema.db"
+            rmdir "$stage"
+          REMOTE
+
+      - name: Restart and verify bot
+        run: |
+          ssh "$SERVER" "cd $APP_DIR && bash -se" <<'REMOTE'
+            docker compose up -d --no-build bot
+            id=$(docker compose ps -q bot)
+            test -n "$id"
+            for attempt in {1..30}; do
+              if docker logs --tail 100 "$id" 2>&1 | grep -q 'Бот запущен как @'; then break; fi
+              sleep 2
+            done
+            docker logs --tail 100 "$id" 2>&1 | grep -F 'Бот запущен как @'
+            sleep 5
+            test "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$id")" = 'true 0'
+            docker compose exec -T bot node --input-type=module -e '
+              import { DatabaseSync } from "node:sqlite";
+              import { MIGRATIONS } from "./src/db/migrations.ts";
+              const db = new DatabaseSync(process.env.DB_PATH, {readOnly: true});
+              if (db.prepare("PRAGMA user_version").get().user_version !== MIGRATIONS.length ||
+                  db.prepare("PRAGMA quick_check").get().quick_check !== "ok") process.exit(1);
+              db.close();
+            '
+          REMOTE
