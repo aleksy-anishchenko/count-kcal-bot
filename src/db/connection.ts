@@ -5,6 +5,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { config } from '../config.ts';
 import { MIGRATIONS } from './migrations.ts';
 
+// Страховка и при прямом запуске node --test без предзагрузки настроек из npm test.
+if (process.env.NODE_TEST_CONTEXT && config.dbPath !== ':memory:') {
+  throw new Error('В тестах разрешена только SQLite в памяти. Запусти npm test.');
+}
+
 // Если в базу пишет кто-то ещё (WebStorm, sqlite3), ждём до 5 с, а не падаем сразу
 // с «database is locked» — иначе оплаченный ответ нейросети пропал бы.
 export const db = new DatabaseSync(config.dbPath, { timeout: 5000 });

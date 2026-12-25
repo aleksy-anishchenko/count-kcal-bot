@@ -6,7 +6,9 @@ export type Product = {
   name: string;
   quantity: string | null;    // как в базе: «250 г», «400 g e»
   composition: string | null;
-  // На 100 г. kcal100 null — чисел в базе нет, БЖУ тогда тоже null.
+  /** Единица для значений на 100 г или 100 мл, если источник указал её явно. */
+  basisUnit?: 'g' | 'ml';
+  // kcal100 null — чисел в базе нет, БЖУ тогда тоже null.
   kcal100: number | null;
   protein100: number | null;
   fat100: number | null;

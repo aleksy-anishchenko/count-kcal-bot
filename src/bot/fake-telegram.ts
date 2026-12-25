@@ -17,18 +17,24 @@ const BOT_INFO: UserFromGetMe = {
 
 export function connectFakeTelegram(bot: Bot<BotContext>) {
   bot.botInfo = BOT_INFO; // вместо bot.init(), который спросил бы Telegram
-  let calls: ApiCall[] = [];
-  const failingMethods = new Map<string, string>();
+  const calls: ApiCall[] = [];
+  const failNext = new Map<string, string>();
+  let lastBatch: Update[] = [];
   let lastMessageId = 100;
   let lastUpdateId = 0;
+  let lastAlbumId = 0;
   const date = Math.floor(Date.now() / 1000);
 
   // prev не зовём — в сеть ничего не уходит.
   bot.api.config.use((_prev, method, payload) => {
     const params = payload as Record<string, unknown>;
+    const failure = failNext.get(method);
+    if (failure) {
+      failNext.delete(method);
+      return Promise.resolve({ ok: false, error_code: 400, description: failure } as never);
+    }
+    // В sentText должны попадать только доставленные ответы.
     calls.push({ method, payload: params });
-    const failure = failingMethods.get(method);
-    if (failure) return Promise.resolve({ ok: false, error_code: 400, description: failure } as never);
     let result: unknown = true;
     if (method === 'getFile') {
       result = { file_id: params.file_id, file_unique_id: 'u', file_path: `files/${String(params.file_id)}` };
@@ -39,12 +45,17 @@ export function connectFakeTelegram(bot: Bot<BotContext>) {
   });
 
   /** Апдейты одновременно, как у runner; ошибку обработчика — в bot.errorHandler, тоже как у runner. */
-  async function process(updates: Omit<Update, 'update_id'>[]): Promise<ApiCall[]> {
-    calls = [];
+  async function deliver(updates: Update[]): Promise<ApiCall[]> {
+    const start = calls.length;
     await Promise.all(updates.map((update) =>
-      bot.handleUpdate({ update_id: ++lastUpdateId, ...update })
+      bot.handleUpdate(update)
         .catch((err: BotError<BotContext>) => bot.errorHandler(err))));
-    return calls;
+    return calls.slice(start);
+  }
+
+  function process(updates: Omit<Update, 'update_id'>[]) {
+    lastBatch = updates.map(update => ({ update_id: ++lastUpdateId, ...update }));
+    return deliver(lastBatch);
   }
 
   function messageUpdate(fields: Partial<Message>, { userId = 1, chatType = 'private' }: UpdateOptions = {}) {
@@ -63,8 +74,9 @@ export function connectFakeTelegram(bot: Bot<BotContext>) {
   });
 
   return {
-    failMethod: (method: string, description: string) => failingMethods.set(method, description),
-    restoreMethods: () => failingMethods.clear(),
+    failNext: (method: string, description: string) => failNext.set(method, description),
+    /** Повтор той же доставки с прежними update_id и message_id. */
+    redeliver: () => deliver(lastBatch),
 
     sendText: (text: string, options?: UpdateOptions) => process([messageUpdate({
       text,
@@ -74,8 +86,11 @@ export function connectFakeTelegram(bot: Bot<BotContext>) {
     /** По fileId подменённый fetch отдаёт байты картинки. */
     sendPhoto: (fileId: string, caption?: string) => process([messageUpdate(photoFields(fileId, caption))]),
 
-    sendAlbum: (fileIds: string[], caption?: string) => process(fileIds.map((fileId, i) =>
-      messageUpdate({ ...photoFields(fileId, i === 0 ? caption : undefined), media_group_id: 'album-1' }))),
+    sendAlbum: (fileIds: string[], caption?: string) => {
+      const albumId = 'album-' + String(++lastAlbumId);
+      return process(fileIds.map((fileId, i) =>
+        messageUpdate({ ...photoFields(fileId, i === 0 ? caption : undefined), media_group_id: albumId })));
+    },
 
     sendDocument: (fileId: string, mime: string, size = 1000) => process([messageUpdate({
       document: { file_id: fileId, file_unique_id: 'd', mime_type: mime, file_size: size, file_name: 'file' },
@@ -109,7 +124,7 @@ export const editedTexts = (calls: ApiCall[]): string[] =>
   ofMethod(calls, 'editMessageText').map((call) => textOf(call.payload.text));
 
 export const buttonData = (calls: ApiCall[]): string[] =>
-  ofMethod(calls, 'sendMessage').flatMap((call) => {
+  calls.filter(call => call.method === 'sendMessage' || call.method === 'editMessageText').flatMap((call) => {
     const markup = call.payload.reply_markup as { inline_keyboard?: { callback_data?: string }[][] } | undefined;
     return (markup?.inline_keyboard ?? []).flat().map((button) => button.callback_data ?? '');
   });

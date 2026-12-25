@@ -2,6 +2,10 @@
 // КБЖУ лежит текстом в карточке, и не у всех товаров, — достаём регулярками.
 // Защита от ботов: первый запрос отвечает 302 с cookie (живёт 30 мин), с ним — 200.
 
+import { parseMeasure, type Quantity } from '../../nutrition/portion.ts';
+import { scale } from '../../nutrition/scale.ts';
+import { nutrientValue } from '../../nutrition/values.ts';
+import { networkSignal } from '../../utils/deadline.ts';
 import { toTrimmedString } from '../../utils/text.ts';
 import type { Product } from '../product.ts';
 import { USER_AGENT } from './user-agent.ts';
@@ -19,7 +23,7 @@ async function fetchWithCookie(url: string): Promise<Response> {
         Accept: 'application/json',
         ...(protectionCookie ? { Cookie: protectionCookie } : {}),
       },
-      signal: AbortSignal.timeout(10_000),
+      signal: networkSignal(10_000),
     });
     if (res.status !== 302) return res;
     const setCookie = res.headers.get('set-cookie');
@@ -47,23 +51,29 @@ export function parseRoskachestvoCard(barcode: string, data: unknown): Product |
   const name = typeof card.title === 'string' ? card.title.replace(/\s+/g, ' ').trim() : '';
   if (!name) return null;
 
-  const rows = Array.isArray(card.product_info) ? (card.product_info as InfoRow[]) : [];
+  const rows = Array.isArray(card.product_info)
+    ? card.product_info.filter((row): row is InfoRow => row !== null && typeof row === 'object')
+    : [];
   const findInfo = (label: RegExp): string | null => {
     const row = rows.find((r) => typeof r.name === 'string' && label.test(r.name));
     return toTrimmedString(row?.info);
   };
-  // КБЖУ может оказаться в любом поле карточки.
-  const nutritionText = rows
-    .map((row) => row.info)
-    .filter((info): info is string => typeof info === 'string' && /пищев\w* ценност|ккал/i.test(info))
-    .join(' ');
-  const nutrition = parseNutritionText(nutritionText);
+  // Основа и числа должны принадлежать одной строке карточки. Склеивание
+  // всех полей могло дать калории за порцию и БЖУ за 100 г.
+  let nutrition: Nutrition | null = null;
+  for (const row of rows) {
+    if (typeof row.info !== 'string') continue;
+    const label = toTrimmedString(row.name);
+    nutrition = parseNutritionText(label ? label + ': ' + row.info : row.info);
+    if (nutrition) break;
+  }
 
   return {
     barcode,
     name,
     quantity: findInfo(/^(вес|масса)/i),
     composition: findInfo(/^состав$/i),
+    ...(nutrition && { basisUnit: nutrition.basisUnit }),
     kcal100: nutrition?.kcal ?? null,
     protein100: nutrition?.protein ?? null,
     fat100: nutrition?.fat ?? null,
@@ -74,28 +84,65 @@ export function parseRoskachestvoCard(barcode: string, data: unknown): Product |
   };
 }
 
-type Nutrition = { kcal: number; protein: number | null; fat: number | null; carbs: number | null };
+type Nutrition = {
+  basisUnit: Quantity['unit'];
+  kcal: number;
+  protein: number | null;
+  fat: number | null;
+  carbs: number | null;
+};
 
-// (?![а-яё]) — слово должно закончиться: «жирные кислоты» и «жирность» не считаются.
-const PROTEIN_RE = /бел(?:ок|к[а-яё]*)(?![а-яё])\s*[-–—:]?\s*(\d+(?:[.,]\d+)?)/i;
-const FAT_RE = /жир(?:ы|а|ов)?(?![а-яё])\s*[-–—:]?\s*(\d+(?:[.,]\d+)?)/i;
-const CARBS_RE = /углевод(?:ы|а|ов)?(?![а-яё])\s*[-–—:]?\s*(\d+(?:[.,]\d+)?)/i;
-// «630 кДж/150 ккал», «354 ккал/1480 кДж» — число прямо перед «ккал».
-const KCAL_RE = /(\d+(?:[.,]\d+)?)\s*ккал/i;
+// «На 100 г», «в порции 250 г», «пищевая ценность (средние значения) 100 г».
+// Не берём произвольный вес из текста: это могут быть граммы белка или масса упаковки.
+const BASIS = /(?<!\p{L})(?:на|в|порци[яию]|ценность|калорийность)(?:\s*\([^)]*\))?\s*[:–—(-]?\s*(\d+(?:[.,]\d{1,3})?\s*(?:грамм(?:ов|а)?|гр|г|мл))(?!\p{L})/giu;
 
-const matchedNumber = (match: RegExpMatchArray | null): number | null =>
-  (match ? parseFloat(match[1].replace(',', '.')) : null);
-
-/** Нет калорий, но есть БЖУ — считаем по 4 ккал/г белков и углеводов и 9 ккал/г жиров. */
-export function parseNutritionText(text: string): Nutrition | null {
-  if (!text) return null;
-  const protein = matchedNumber(text.match(PROTEIN_RE));
-  const fat = matchedNumber(text.match(FAT_RE));
-  const carbs = matchedNumber(text.match(CARBS_RE));
-  let kcal = matchedNumber(text.match(KCAL_RE));
-  if (kcal === null) {
-    if (protein === null && fat === null && carbs === null) return null;
-    kcal = Math.round(4 * (protein ?? 0) + 9 * (fat ?? 0) + 4 * (carbs ?? 0));
+function nutritionBasis(text: string): Quantity | null {
+  // «БЖУ на 100 г, 200 ккал на порцию» не задаёт массу самой порции.
+  const rest = text.replace(BASIS, '');
+  if (/порци[яию]|(?:в|на|за)\s+(?:вс[ею]\s+)?(?:упаковк|пачк|банку|банке|бутылк)/i.test(rest)) return null;
+  let basis: Quantity | null = null;
+  for (const match of text.matchAll(BASIS)) {
+    const amount = parseMeasure(match[1]);
+    if (!amount || (basis && (amount.unit !== basis.unit || amount.value !== basis.value))) return null;
+    basis = amount;
   }
-  return { kcal, protein, fat, carbs };
+  return basis;
+}
+
+function macro(text: string, label: RegExp): number | null {
+  const match = label.exec(text);
+  if (!match) return null;
+  // Проверка конца поля защищает от «мг» и от чтения одной части дроби.
+  const rest = text.slice(match.index + match[0].length);
+  if (label.test(rest)) return null;
+  const value = /^\s*[-–—:]?\s*(\d+(?:[.,]\d+)?)(?![.,]\d)(?:\s*(?:грамм(?:ов|а)?|гр|г|g))?(?=\s*(?:[.,;()/]|бел|жир|углевод|калори|энергет|$))/i.exec(rest);
+  return nutrientValue(value?.[1], 'g');
+}
+
+/** Нормализуем одну явно заданную порцию до 100 г или 100 мл без округления. */
+export function parseNutritionText(text: string): Nutrition | null {
+  const basis = nutritionBasis(text);
+  if (!basis || /\d\s*(?:[–—-]|до)\s*\d/i.test(text)) return null;
+  const protein = macro(text, /(?<!\p{L})бел(?:ок|к(?:и|а|ов))(?!\p{L})/iu);
+  const fat = macro(text, /(?<!\p{L})жир(?:ы|а|ов)?(?!\p{L})/iu);
+  const carbs = macro(text, /(?<!\p{L})углевод(?:ы|а|ов)?(?!\p{L})/iu);
+  // «630 кДж/150 ккал» и «354 ккал/1480 кДж» — берём число перед «ккал».
+  const mentions = text.match(/ккал(?!\p{L})/giu);
+  let kcal: number | null;
+  if (mentions) {
+    if (mentions.length !== 1) return null;
+    const energy = /(?<![-\d.,])(\d+(?:[., \u00a0\u202f]\d+)*)\s*ккал(?!\p{L})/iu.exec(text);
+    kcal = nutrientValue(energy?.[1], 'kcal');
+    if (kcal === null) return null;
+  } else {
+    if (protein === null || fat === null || carbs === null) return null;
+    kcal = 4 * protein + 9 * fat + 4 * carbs;
+  }
+  return {
+    basisUnit: basis.unit,
+    kcal: scale(kcal, 100, basis.value),
+    protein: scale(protein, 100, basis.value),
+    fat: scale(fat, 100, basis.value),
+    carbs: scale(carbs, 100, basis.value),
+  };
 }

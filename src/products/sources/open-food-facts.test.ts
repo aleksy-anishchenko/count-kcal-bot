@@ -58,3 +58,18 @@ test('мусор или без названия → null', () => {
   assert.equal(parseOpenFoodFactsProduct('1', {}), null);
   assert.equal(parseOpenFoodFactsProduct('1', { status: 1, product: { nutriments: { 'energy-kcal_100g': 10 } } }), null);
 });
+
+test('единицы таблицы и упаковки могут отличаться, сомнительные значения оставляем неизвестными', () => {
+  const product = {
+    product_name: 'Напиток', quantity: '300 г', nutrition_data_per: '100 ml',
+    nutriments: { 'energy-kcal_100g': '42,5 ккал', proteins_100g: '2 мг', fat_100g: '0 г', carbohydrates_100g: '5–10' },
+  };
+  const parsed = parseOpenFoodFactsProduct('1', { status: 1, product });
+  assert.equal(parsed?.basisUnit, 'ml');
+  assert.equal(parsed?.kcal100, 42.5);
+  assert.equal(parsed?.protein100, null);
+  assert.equal(parsed?.fat100, 0);
+  assert.equal(parsed?.carbs100, null);
+  product.nutriments['energy-kcal_100g'] = '100 кДж';
+  assert.equal(parseOpenFoodFactsProduct('1', { status: 1, product })?.kcal100, null);
+});

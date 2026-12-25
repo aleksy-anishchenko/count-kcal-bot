@@ -87,4 +87,45 @@ export const MIGRATIONS: string[] = [
   `
   DROP TABLE ai_usage;
   `,
+
+  // 7. Повторно доставленное сообщение не должно изменить дневник, даже после /undo.
+  // Ключ живёт отдельно от entries, без текста сообщений и фотографий.
+  `
+  CREATE TABLE processed_actions (
+    user_id    INTEGER NOT NULL,
+    action_key TEXT NOT NULL,
+    PRIMARY KEY (user_id, action_key)
+  ) WITHOUT ROWID;
+
+  ALTER TABLE products ADD COLUMN basis_unit TEXT CHECK (basis_unit IN ('g', 'ml'));
+  -- Старые оценки и карточки Роскачества могли содержать данные за порцию вместо 100 г.
+  -- Не используем такие числа даже при недоступности источника. Историю еды не трогаем.
+  UPDATE products SET kcal100 = NULL, protein100 = NULL, fat100 = NULL, carbs100 = NULL,
+    nutrition_estimated = 0, fetched_at = '1970-01-01T00:00:00.000Z'
+  WHERE nutrition_estimated = 1 OR origin = 'rskrf';
+  `,
+
+  // 8. Меню «Вилки-Ложки» в Барнауле. Список блюд со сроком действия заменяем целиком.
+  `
+  CREATE TABLE menu_cache (
+    cache_key  TEXT PRIMARY KEY,  -- 'index' или абсолютный URL карточки
+    payload    TEXT NOT NULL,     -- JSON
+    fetched_at INTEGER NOT NULL   -- миллисекунды с начала эпохи Unix
+  ) WITHOUT ROWID;
+  `,
+
+  // 9. У записи своя копия исходных чисел. Обновление сайта не меняет дневник.
+  `
+  ALTER TABLE food ADD COLUMN source_details TEXT;
+  CREATE TABLE menu_drafts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    action_key TEXT NOT NULL,
+    revision   INTEGER NOT NULL DEFAULT 1,
+    expires_at INTEGER NOT NULL,
+    payload    TEXT NOT NULL,
+    UNIQUE (user_id, action_key)
+  );
+  CREATE INDEX menu_drafts_expiry ON menu_drafts(expires_at);
+  `,
 ];

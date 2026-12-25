@@ -1,16 +1,11 @@
 import { Composer } from 'grammy';
 import type { Message } from 'grammy/types';
-import { hasNutrition, type Product } from '../../products/product.ts';
+import type { Product } from '../../products/product.ts';
 import { recognizePhoto } from '../../recognition/recognize-photo.ts';
-import type { Image } from '../../recognition/types.ts';
 import type { BotContext } from '../context.ts';
 import { saveAndReply } from '../save-entry.ts';
-import { downloadFile, replyLong } from '../telegram-helpers.ts';
-
-// Telegram отдаёт боту до 20 МБ; гнать в нейросеть больше 10 МБ незачем.
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-
-type ImageFile = { fileId: string; mime: Image['mime']; size: number | undefined };
+import { replyLong } from '../telegram-helpers.ts';
+import { downloadImages, type ImageFile } from '../photo-files.ts';
 
 /** У сжатого фото несколько размеров, последний — самый большой. Картинка «файлом» не сжата. */
 function imageFileOf(message: Message): ImageFile | null {
@@ -30,15 +25,15 @@ function imageFilesOf(ctx: BotContext): ImageFile[] {
   return messages.map(imageFileOf).filter((file) => file !== null);
 }
 
-function productNotEstimatedText(product: Product): string {
-  if (hasNutrition(product)) {
-    // Калории есть — не вышло понять порцию из подписи («пару ложек»).
-    return `Нашёл по штрихкоду: ${product.name}. Не понял, какую порцию посчитать — ` +
-      'пришли фото ещё раз с подписью в граммах, например «150 г».';
+function productNotEstimatedText(product: Product, unclearPortion: boolean): string {
+  const link = product.origin === 'rskrf' ? `\n🏅 ${product.link ?? 'https://rskrf.ru'}` : '';
+  if (unclearPortion) {
+    const volume = product.basisUnit === 'ml' || (!product.basisUnit && /(?:мл|ml|л|l)\s*$/i.test(product.quantity ?? ''));
+    const example = volume ? '150 мл' : '150 г';
+    return `Нашёл по штрихкоду: ${product.name}. Не понял, какую порцию посчитать. ` +
+      `Пришли фото ещё раз с точным количеством, например «${example}». Ничего не записал.${link}`;
   }
   const database = product.origin === 'rskrf' ? 'Роскачества' : 'Open Food Facts';
-  // Условие Роскачества — ссылка на портал рядом с их данными.
-  const link = product.origin === 'rskrf' ? `\n🏅 ${product.link ?? 'https://rskrf.ru'}` : '';
   // Без кавычек вокруг названия: в названиях товаров бывают свои «».
   return `Нашёл по штрихкоду в базе ${database}: ${product.name}. Калорий там нет, ` +
     'и оценить их по названию не получилось. Сними таблицу калорийности на упаковке ' +
@@ -50,17 +45,12 @@ export const photoEntryFeature = new Composer<BotContext>();
 // Сообщение без картинок (стикер, PDF) идёт дальше, в unhandled.ts.
 photoEntryFeature.on('message').filter((ctx) => imageFilesOf(ctx).length > 0, async (ctx) => {
   const files = imageFilesOf(ctx);
-  if (files.some((file) => (file.size ?? 0) > MAX_IMAGE_BYTES)) {
-    await ctx.reply('Картинка больше 10 МБ — не возьму. Пришли её обычным фото, не файлом, или уменьши.');
-    return;
-  }
-
   void ctx.replyWithChatAction('typing').catch(() => {});
 
   // В альбоме подпись обычно у одного фото, но бывает у нескольких.
   const messages = ctx.album ?? [ctx.msg];
   const caption = messages.map((message) => message.caption?.trim()).filter(Boolean).join('\n') || undefined;
-  const images = await Promise.all(files.map(async (file) => ({ bytes: await downloadFile(ctx, file.fileId), mime: file.mime })));
+  const images = await downloadImages(ctx, files);
   // AiError ловит bot/error-handler.ts.
   const result = await recognizePhoto({ images, caption });
 
@@ -68,14 +58,18 @@ photoEntryFeature.on('message').filter((ctx) => imageFilesOf(ctx).length > 0, as
     case 'recognized':
       await saveAndReply(ctx, result.recognition, {
         entryText: caption ? `📷 ${caption}` : images.length > 1 ? `📷 ${images.length} фото` : '📷 фото',
-        sentAt: new Date(ctx.msg.date * 1000),
+        sentAt: new Date(messages[0].date * 1000),
         kind: 'photo',
         product: result.product,
       });
       return;
+    case 'multiple-products':
+      await ctx.reply('Вижу разные товары. Пришли каждый отдельно с количеством, чтобы я учёл все порции. Ничего не записал.');
+      return;
+    case 'portion-unclear':
     case 'product-not-estimated':
       // replyLong — без превью ссылки на Роскачество.
-      await replyLong(ctx, productNotEstimatedText(result.product));
+      await replyLong(ctx, productNotEstimatedText(result.product, result.status === 'portion-unclear'));
       return;
     case 'unknown-barcode':
       await ctx.reply(`Штрихкод ${result.barcode} прочитал, но в базах Open Food Facts и Роскачества такого товара нет. ` +

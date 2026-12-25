@@ -1,46 +1,59 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGrams, recognitionFromProduct } from './portion.ts';
+import { calculateProduct, productPortion, recognitionFromProduct } from './portion.ts';
 import { yogurt } from './test-fixtures.ts';
 
-test('parseGrams: граммы, килограммы, миллилитры, разные написания', () => {
-  assert.equal(parseGrams('съел 150 г'), 150);
-  assert.equal(parseGrams('150г'), 150);
-  assert.equal(parseGrams('400 g e'), 400);
-  assert.equal(parseGrams('0,5 кг'), 500);
-  assert.equal(parseGrams('330 мл'), 330);
-  assert.equal(parseGrams('200 граммов'), 200);
-  assert.equal(parseGrams('500 гр.'), 500);
-  assert.equal(parseGrams('930 г, 900 мл'), 930);
-  assert.equal(parseGrams('1 л'), 1000);
+test('масса из подписи, точная энергия и БЖУ для хранения', () => {
+  const portion = productPortion(yogurt, 'съел 150 г');
+  assert.ok(portion);
+  const result = calculateProduct(yogurt, portion);
+  assert.deepEqual(result.food, [{ name: yogurt.name, amount: '150 г', kcal: 100.2, protein: 12, fat: 3, carbs: 6.3 }]);
+  assert.equal(result.source, 'barcode');
+  assert.equal(result.barcode, yogurt.barcode);
 });
 
-test('parseGrams: без граммов → null', () => {
-  assert.equal(parseGrams('съел половину'), null);
-  assert.equal(parseGrams('2 шт'), null);
-  assert.equal(parseGrams('0 г'), null);
-  assert.equal(parseGrams(null), null);
-  assert.equal(parseGrams(undefined), null);
+test('половина и две порции из одной подписи', () => {
+  assert.equal(recognitionFromProduct(yogurt, 'съел половину упаковки 250 г')?.food[0].kcal, 84);
+  assert.equal(recognitionFromProduct(yogurt, 'съел 2 по 125 г')?.food[0].kcal, 167);
 });
 
-test('recognitionFromProduct: граммы из подписи', () => {
-  const recognition = recognitionFromProduct(yogurt, 'съел 150 г');
-  assert.deepEqual(recognition.food, [{ name: 'Teos Греческий йогурт', amount: '150 г', kcal: 100, protein: 12, fat: 3, carbs: 6.3 }]);
-  assert.equal(recognition.source, 'barcode');
-  assert.equal(recognition.barcode, '4810268031793');
+test('без подписи — вся известная упаковка, включая форматы с единицами на латинице', () => {
+  assert.deepEqual(recognitionFromProduct(yogurt)?.food[0],
+    { name: yogurt.name, amount: 'вся упаковка, 250 г', kcal: 167, protein: 20, fat: 5, carbs: 10.5 });
+  assert.equal(productPortion({ ...yogurt, quantity: '400 g e' })?.quantity.value, 400);
+  assert.equal(productPortion({ ...yogurt, quantity: '930 г, 900 мл' })?.quantity.value, 930);
+  assert.equal(productPortion({ ...yogurt, quantity: '100 г, 200 г' }), null);
 });
 
-test('recognitionFromProduct: без подписи — вся упаковка', () => {
-  const recognition = recognitionFromProduct(yogurt, undefined);
-  assert.deepEqual(recognition.food[0], { name: 'Teos Греческий йогурт', amount: 'вся упаковка, 250 г', kcal: 167, protein: 20, fat: 5, carbs: 10.5 });
+test('несколько штук в упаковке — различаем вес одной штуки и всей пачки', () => {
+  const pack = { ...yogurt, quantity: '4×125 г' };
+  assert.equal(productPortion(pack)?.quantity.value, 500);
+  assert.equal(productPortion(pack, '2 шт')?.quantity.value, 250);
+  assert.equal(productPortion(pack, '2 порции'), null);
+  assert.equal(productPortion(pack, '2 упаковки')?.quantity.value, 1000);
+  assert.equal(productPortion(pack, 'четверть пачки')?.quantity.value, 125);
+  assert.equal(productPortion(yogurt, '2 шт'), null);
 });
 
-test('recognitionFromProduct: калории оценила нейросеть — source «name», а не «barcode»', () => {
-  const recognition = recognitionFromProduct({ ...yogurt, nutritionEstimated: true }, undefined);
-  assert.equal(recognition.source, 'name');
+test('без веса или при неясной подписи не подставляем стандартные 100 г или всю пачку', () => {
+  const unknown = { ...yogurt, quantity: null, protein100: null };
+  assert.equal(recognitionFromProduct(unknown), null);
+  assert.equal(recognitionFromProduct(unknown, 'половина'), null);
+  assert.equal(recognitionFromProduct(yogurt, 'пару ложек'), null);
+  assert.equal(recognitionFromProduct(unknown, '100 г')?.food[0].protein, null);
 });
 
-test('recognitionFromProduct: вес упаковки неизвестен — 100 г с пометкой; null-БЖУ остаются null', () => {
-  const recognition = recognitionFromProduct({ ...yogurt, quantity: null, protein100: null }, undefined);
-  assert.deepEqual(recognition.food[0], { name: 'Teos Греческий йогурт', amount: '100 г (порция не указана)', kcal: 67, protein: null, fat: 2, carbs: 4.2 });
+test('мл учитываем отдельно от граммов. При неизвестной основе показываем приближение', () => {
+  const drink = { ...yogurt, quantity: '330 мл' };
+  assert.match(productPortion(drink)?.amount ?? '', /330 мл.*≈ 330 г/);
+  const exact = { ...drink, basisUnit: 'ml' as const };
+  assert.equal(productPortion(exact)?.amount, 'вся упаковка, 330 мл');
+  assert.equal(productPortion(exact, 'выпил половину')?.amount, '165 мл');
+  assert.equal(productPortion(exact, '200 г'), null);
+  assert.equal(productPortion({ ...yogurt, basisUnit: 'g' }, '200 мл'), null);
+  assert.equal(productPortion(yogurt, '250 мл'), null);
+});
+
+test('пометка об оценке по названию сохраняется', () => {
+  assert.equal(recognitionFromProduct({ ...yogurt, nutritionEstimated: true })?.source, 'name');
 });

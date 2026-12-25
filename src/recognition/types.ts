@@ -1,3 +1,5 @@
+import type { MenuCard } from '../menu/types.ts';
+
 /** Числа — для всей съеденной порции, не на 100 г; БЖУ в граммах. */
 export type FoodItem = {
   name: string;
@@ -6,6 +8,10 @@ export type FoodItem = {
   protein: number | null;
   fat: number | null;
   carbs: number | null;
+  /** Только код бота ставит источник отдельного блюда, в том числе в смешанном обеде. */
+  details?:
+    | { kind: 'vilka'; city: 'Барнаул'; from: string; to: string; card: MenuCard; amount: number; stale: boolean }
+    | { kind: 'estimate' };
 };
 
 /** Откуда числа. 'barcode' — из базы товаров, 'name' — оценка по названию товара; их ставит не модель. */

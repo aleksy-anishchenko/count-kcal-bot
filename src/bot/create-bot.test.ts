@@ -1,14 +1,19 @@
 // Бот целиком: Telegram подменён (fake-telegram.ts), DeepSeek и базы товаров — подменой fetch.
-// Тесты делят одну базу в памяти и идут по порядку: например, «Отменить» отменяет запись из теста выше.
 // В .env.test ALLOWED_USER_IDS=1: пользователь 1 — свой, остальные — чужие.
-import { mock, test } from 'node:test';
+import { after, afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { prepareZXingModule, writeBarcode } from 'zxing-wasm/writer';
+import { config } from '../config.ts';
+import { closeDb, db } from '../db/connection.ts';
+import { getDayFood } from '../db/entries.ts';
+import { dayKey } from '../utils/days.ts';
 import { createBot } from './create-bot.ts';
 import { buttonData, callbackAnswers, connectFakeTelegram, editedTexts, hasCall, sentText } from './fake-telegram.ts';
 
 for (const method of ['log', 'warn', 'error'] as const) mock.method(console, method, () => {});
+// Полночь во время сбора альбома не должна менять день теста.
+mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-15T12:00:00Z') });
 
 const wasm = readFileSync(new URL(import.meta.resolve('zxing-wasm/writer/zxing_writer.wasm')));
 prepareZXingModule({ overrides: { wasmBinary: wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength) } });
@@ -34,6 +39,7 @@ type ChatRequest = { messages: { content: string | { type: string }[] }[] };
 const aiAnswers: ((request: ChatRequest) => Response)[] = [];
 let aiRequests = 0;
 let offRequests = 0;
+let unexpectedRequests = 0;
 
 const aiReply = (answer: object, finishReason = 'stop') => () => Response.json({
   choices: [{ message: { content: JSON.stringify(answer) }, finish_reason: finishReason }],
@@ -47,7 +53,10 @@ mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
   if (url.startsWith('https://api.deepseek.com')) {
     aiRequests++;
     const answer = aiAnswers.shift();
-    if (!answer) return new Response('тест не ждал запроса в нейросеть', { status: 400 });
+    if (!answer) {
+      unexpectedRequests++;
+      return new Response('тест не ждал запроса в нейросеть', { status: 400 });
+    }
     return answer(JSON.parse(init?.body as string) as ChatRequest);
   }
   if (url.startsWith('https://api.telegram.org/file/')) return new Response(files[url.split('/').pop()!]);
@@ -62,10 +71,29 @@ mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
     if (!title) return Response.json({ response: {}, message: [] });
     return Response.json({ response: { title, product_link: 'https://rskrf.ru/goods/x/', product_info: [{ name: 'Вес', info: '125 г' }] } });
   }
+  unexpectedRequests++;
   throw new Error(`тест не ждал запроса ${url}`);
 });
 
-const telegram = connectFakeTelegram(createBot('test-token'));
+const banana = aiReply({ food: [{ name: 'банан', amount: '1 шт', kcal: 90, protein: 1, fat: 0, carbs: 23 }] });
+const coffee = aiReply({ food: [{ name: 'кофе', kcal: 60 }] });
+const talitsky = aiReply({ food: [{ name: 'Йогурт', amount: '100 г', kcal: 80, protein: 3, fat: 3, carbs: 10 }] });
+const todayNames = () => getDayFood(1, dayKey()).map(item => item.name);
+
+let telegram: ReturnType<typeof connectFakeTelegram>;
+beforeEach(() => {
+  assert.equal(config.dbPath, ':memory:');
+  db.exec('DELETE FROM processed_actions; DELETE FROM entries; DELETE FROM products;');
+  aiAnswers.length = 0;
+  aiRequests = offRequests = unexpectedRequests = 0;
+  telegram = connectFakeTelegram(createBot('test-token'));
+});
+
+afterEach(() => {
+  assert.equal(aiAnswers.length, 0, 'Остались неиспользованные ответы нейросети');
+  assert.equal(unexpectedRequests, 0, 'Лишний сетевой запрос');
+});
+after(() => closeDb());
 
 test('/start — справка', async () => {
   assert.match(sentText(await telegram.sendText('/start')), /Я считаю калории/);
@@ -93,21 +121,68 @@ test('стикер, PDF, неизвестная команда, устаревш
   assert.deepEqual(callbackAnswers(await telegram.pressButton('something-old')), ['Эта кнопка устарела.']);
 });
 
-let bananaUndo = '';
-
 test('текст → запись, итог дня, кнопка «Отменить», «печатает…»', async () => {
-  aiAnswers.push(aiReply({ food: [{ name: 'банан', amount: '1 шт', kcal: 90, protein: 1, fat: 0, carbs: 23 }] }));
+  aiAnswers.push(banana);
   const calls = await telegram.sendText('банан');
   assert.match(sentText(calls), /✅ Записал[\s\S]*банан — 1 шт — 90 ккал[\s\S]*Итого за сегодня: 90 ккал/);
   assert.doesNotMatch(sentText(calls), /Точно такое же/);
   assert.ok(hasCall(calls, 'sendChatAction'));
-  bananaUndo = buttonData(calls)[0];
-  assert.match(bananaUndo, /^undo:\d+$/);
+  assert.match(buttonData(calls)[0], /^undo:\d+$/);
 });
 
 test('тот же текст повторно — предупреждение о дубле', async () => {
-  aiAnswers.push(aiReply({ food: [{ name: 'банан', amount: '1 шт', kcal: 90, protein: 1, fat: 0, carbs: 23 }] }));
+  aiAnswers.push(banana, banana);
+  await telegram.sendText('банан');
   assert.match(sentText(await telegram.sendText('банан')), /⚠️ Точно такое же сообщение уже записано/);
+  assert.deepEqual(todayNames(), ['банан', 'банан']);
+});
+
+test('повтор доставки не дублирует запись и не тратит запрос к модели, новое сообщение учитываем', async () => {
+  aiAnswers.push(coffee);
+  await telegram.sendText('кофе');
+  await telegram.redeliver();
+  assert.deepEqual(todayNames(), ['кофе']);
+  assert.equal(aiRequests, 1);
+  aiAnswers.push(coffee);
+  await telegram.sendText('кофе');
+  assert.deepEqual(todayNames(), ['кофе', 'кофе']);
+});
+
+test('повтор доставки /undo удаляет только одну запись', async () => {
+  aiAnswers.push(banana, coffee);
+  await telegram.sendText('банан');
+  await telegram.sendText('кофе');
+  await telegram.sendText('/undo');
+  await telegram.redeliver();
+  assert.deepEqual(todayNames(), ['банан']);
+});
+
+test('при ошибке ответа после отмены нельзя предлагать выполнить команду повторно', async () => {
+  aiAnswers.push(banana, coffee);
+  await telegram.sendText('банан');
+  await telegram.sendText('кофе');
+  telegram.failNext('sendMessage', 'Сбой отправки');
+  const reply = sentText(await telegram.sendText('/undo'));
+  assert.deepEqual(todayNames(), ['банан']);
+  assert.doesNotMatch(reply, /попробуй ещё раз|повтори.*undo/i);
+  assert.match(reply, /удал|отмен|\/today/i);
+});
+
+test('при ошибке ответа после сохранения запись уже в базе, повторять ввод не нужно', async () => {
+  aiAnswers.push(coffee);
+  telegram.failNext('sendMessage', 'Сбой отправки');
+  const reply = sentText(await telegram.sendText('кофе'));
+  assert.deepEqual(todayNames(), ['кофе']);
+  assert.doesNotMatch(reply, /попробуй ещё раз/i);
+  assert.match(reply, /запис|сохран|\/today/i);
+});
+
+test('если распознавание не удалось, повтор доставки можно обработать заново', async () => {
+  aiAnswers.push(() => new Response('', { status: 401 }), coffee);
+  await telegram.sendText('кофе');
+  assert.deepEqual(todayNames(), []);
+  await telegram.redeliver();
+  assert.deepEqual(todayNames(), ['кофе']);
 });
 
 test('ошибки нейросети: «ошибка нейросети» и «слишком длинный список»', async () => {
@@ -136,11 +211,28 @@ test('слишком длинный текст в нейросеть не ухо
 });
 
 test('/today и /week с записями', async () => {
+  aiAnswers.push(banana, banana);
+  await telegram.sendText('банан');
+  await telegram.sendText('банан');
   assert.match(sentText(await telegram.sendText('/today')), /банан[\s\S]*банан[\s\S]*Итого: 180 ккал/);
   assert.match(sentText(await telegram.sendText('/week')), /📊 Последние 7 дней[\s\S]*Среднее: пока нет записей за прошлые дни/);
 });
 
+test('неизвестные БЖУ в сводках отличаются от нулевых и частичных значений', async () => {
+  aiAnswers.push(coffee, banana);
+  const first = sentText(await telegram.sendText('кофе'));
+  assert.match(first, /Итого за сегодня: 60 ккал · Б \? \/ Ж \? \/ У \?/);
+  await telegram.sendText('банан');
+  for (const command of ['/today', '/week']) {
+    const reply = sentText(await telegram.sendText(command));
+    assert.match(reply, /150 ккал · Б 1 \(по 1 из 2\) \/ Ж 0 \(по 1 из 2\) \/ У 23 \(по 1 из 2\)/);
+  }
+});
+
 test('кнопка «Отменить»: удаляет свою запись и убирает кнопку; второй раз — «уже удалена»', async () => {
+  aiAnswers.push(banana, banana);
+  const [bananaUndo] = buttonData(await telegram.sendText('банан'));
+  await telegram.sendText('банан');
   const calls = await telegram.pressButton(bananaUndo);
   assert.match(sentText(calls), /↩️ Удалил запись от .*\nбанан\n[\s\S]*Итого за сегодня: 90 ккал/);
   assert.ok(hasCall(calls, 'editMessageReplyMarkup'));
@@ -166,32 +258,44 @@ test('штрихкод из Open Food Facts: вся упаковка, без н�
 });
 
 test('тот же штрихкод с подписью «150 г»: из кэша, без баз', async () => {
+  await telegram.sendPhoto('yogurt');
   assert.match(sentText(await telegram.sendPhoto('yogurt', '150 г')), /150 г — 100 ккал/);
   assert.equal(offRequests, 1);
 });
 
-test('штрихкод и «съел половину»: порцию считает нейросеть, без картинки', async () => {
-  aiAnswers.push((request) => {
-    assert.equal(imagesIn(request), 0);
-    return aiReply({ food: [{ name: 'Teos Греческий йогурт', amount: '125 г', kcal: 84, protein: 10, fat: 2.5, carbs: 5.3 }] })();
-  });
+test('штрихкод и «съел половину»: делим вес упаковки без нейросети', async () => {
   assert.match(sentText(await telegram.sendPhoto('yogurt', 'съел половину')), /125 г — 84 ккал[\s\S]*по базе Open Food Facts/);
+  const second = await telegram.sendPhoto('yogurt', 'съел половину упаковки 250 г');
+  // Две половины по 83,5 ккал. Округление до записи в базу дало бы ложные 168 ккал.
+  assert.match(sentText(second), /125 г — 84 ккал[\s\S]*Итого за сегодня: 167 ккал/);
+  assert.equal(aiRequests, 0);
+});
+
+test('штрихкод и «2 по 125 г»: считаем суммарный вес, повтор доставки игнорируем', async () => {
+  const first = await telegram.sendPhoto('yogurt', 'съел 2 по 125 г');
+  assert.match(sentText(first), /250 г — 167 ккал/);
+  const repeat = await telegram.redeliver();
+  assert.ok(!hasCall(repeat, 'getFile'));
+  assert.deepEqual(todayNames(), ['Teos Греческий йогурт']);
+  assert.equal(aiRequests, 0);
 });
 
 test('штрихкод и непонятная порция: просим граммы, ничего не записываем', async () => {
-  aiAnswers.push(aiReply({ food: [] }));
   const calls = await telegram.sendPhoto('yogurt', 'пару ложек');
   assert.match(sentText(calls), /Нашёл по штрихкоду: Teos Греческий йогурт\. Не понял, какую порцию посчитать[\s\S]*«150 г»/);
   assert.deepEqual(buttonData(calls), []);
+  assert.deepEqual(todayNames(), []);
 });
 
 test('товар Роскачества без калорий: нейросеть оценивает на 100 г, пометка и ссылка', async () => {
-  aiAnswers.push(aiReply({ food: [{ name: 'Йогурт', amount: '100 г', kcal: 80, protein: 3, fat: 3, carbs: 10 }] }));
+  aiAnswers.push(talitsky);
   assert.match(sentText(await telegram.sendPhoto('talitsky')),
     /Талицкий» — вся упаковка, 125 г — 100 ккал[\s\S]*калории оценены по названию\. https:\/\/rskrf\.ru\/goods\/x\//);
 });
 
 test('тот же товар повторно: оценка из кэша, нейросеть не нужна', async () => {
+  aiAnswers.push(talitsky);
+  await telegram.sendPhoto('talitsky');
   const before = aiRequests;
   assert.match(sentText(await telegram.sendPhoto('talitsky', '250 г')), /250 г — 200 ккал/);
   assert.equal(aiRequests, before);
@@ -220,9 +324,8 @@ test('фото без еды и штрихкод, которого нет в б�
 });
 
 test('Telegram не отдал файл: «что-то пошло не так»', async () => {
-  telegram.failMethod('getFile', 'Bad Request: file is too big');
+  telegram.failNext('getFile', 'Bad Request: file is too big');
   assert.match(sentText(await telegram.sendPhoto('dish')), /Что-то пошло не так/);
-  telegram.restoreMethods();
 });
 
 test('картинка файлом (PNG): тот же поток, штрихкод читает декодер', async () => {
@@ -251,18 +354,40 @@ test('альбом со штрихкодом на втором фото: тов�
   assert.equal(aiRequests, before);
 });
 
+test('команда /undo сразу за альбомом отменяет альбом, сохраняя предыдущую запись', async () => {
+  aiAnswers.push(banana, aiReply({ food: [{ name: 'суп', kcal: 120 }], source: 'estimate' }));
+  await telegram.sendText('банан');
+  await Promise.all([telegram.sendAlbum(['dish', 'dish']), telegram.sendText('/undo')]);
+  assert.deepEqual(todayNames(), ['банан']);
+});
+
+test('разные штрихкоды в альбоме — спрашиваем, ничего не записываем', async () => {
+  const calls = await telegram.sendAlbum(['yogurt', 'talitsky']);
+  assert.match(sentText(calls), /отдельно|по одному/i);
+  assert.deepEqual(todayNames(), []);
+});
+
 test('/clear: вопрос, «Отмена», «Да, удалить», повторное нажатие', async () => {
+  aiAnswers.push(banana);
+  await telegram.sendText('банан');
   const calls = await telegram.sendText('/clear');
   assert.match(sentText(calls), /Удалить все записи за .*\?\nЭто \d+ продукт(а|ов)? на \d+ ккал\./);
-  const [confirm] = buttonData(calls);
-  assert.match(confirm, /^clear:\d{4}-\d{2}-\d{2}:\d+$/);
-
   assert.deepEqual(editedTexts(await telegram.pressButton('clear:cancel')), ['Ок, ничего не удалял.']);
+  assert.deepEqual(todayNames(), ['банан']);
+  const [confirm] = buttonData(await telegram.sendText('/clear'));
+  assert.match(confirm, /^clear:\d{4}-\d{2}-\d{2}:\d+$/);
   assert.match(editedTexts(await telegram.pressButton(confirm))[0], /🗑 Удалил записи за/);
   assert.match(editedTexts(await telegram.pressButton(confirm))[0], /удалять уже нечего/);
   assert.match(sentText(await telegram.sendText('/undo')), /Удалять нечего/);
 });
 
-test('все ответы нейросети, которые ждал тест, использованы', () => {
-  assert.equal(aiAnswers.length, 0);
+test('сбой редактирования после /clear: результат сообщаем отдельно, новые записи сохранены', async () => {
+  aiAnswers.push(banana, coffee);
+  await telegram.sendText('банан');
+  const [confirm] = buttonData(await telegram.sendText('/clear'));
+  await telegram.sendText('кофе');
+  telegram.failNext('editMessageText', 'Сбой редактирования');
+  const reply = sentText(await telegram.pressButton(confirm));
+  assert.match(reply, /уже удалены/i);
+  assert.deepEqual(todayNames(), ['кофе']);
 });

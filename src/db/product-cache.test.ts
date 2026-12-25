@@ -1,10 +1,18 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Product } from '../products/product.ts';
+import { yogurt } from '../products/test-fixtures.ts';
 import { closeDb } from './connection.ts';
 import { cacheProduct, getCachedProduct, saveNutritionEstimate } from './product-cache.ts';
 
 after(() => closeDb());
+
+test('кэш сохраняет единицу измерения и защищает данные производителя от запоздалой оценки', () => {
+  const drink = { ...yogurt, barcode: '3', basisUnit: 'ml' as const, quantity: '250 мл' };
+  cacheProduct(drink);
+  saveNutritionEstimate({ ...drink, kcal100: 100, nutritionEstimated: true });
+  assert.deepEqual(getCachedProduct('3')?.product, drink);
+});
 
 test('кэш товаров: нет → null, после cacheProduct есть, повтор обновляет', () => {
   const product: Product = {

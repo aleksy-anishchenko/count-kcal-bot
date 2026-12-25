@@ -3,6 +3,7 @@ import { recognizeFood } from '../../recognition/recognize-food.ts';
 import { pluralize } from '../../utils/text.ts';
 import type { BotContext } from '../context.ts';
 import { saveAndReply } from '../save-entry.ts';
+import { handleMenuText, parseMenuText } from './menu-entry.ts';
 
 // Обычная запись — пара строк. Длиннее — почти всегда вставленный по ошибке документ, а платим за каждый токен.
 const MAX_TEXT_LENGTH = 1500;
@@ -12,7 +13,8 @@ export const textEntryFeature = new Composer<BotContext>();
 textEntryFeature.on('message:text', async (ctx) => {
   const text = ctx.msg.text.trim();
   // Известные команды уже забрали features/ выше по цепочке.
-  if (text.startsWith('/')) {
+  const input = parseMenuText(text, ctx.me.username);
+  if (text.startsWith('/') && input.mode !== 'menu') {
     await ctx.reply('Не знаю такую команду. /help — список команд.');
     return;
   }
@@ -29,8 +31,9 @@ textEntryFeature.on('message:text', async (ctx) => {
   // День — по моменту отправки: пока бот был выключен, Telegram копил сообщения,
   // и вчерашний ужин не должен попасть в сегодня.
   const sentAt = new Date(ctx.msg.date * 1000);
+  if (input.mode !== 'home' && await handleMenuText(ctx, text, input, sentAt)) return;
   // AiError ловит bot/error-handler.ts.
-  const recognition = await recognizeFood({ text });
+  const recognition = await recognizeFood({ text: input.mode === 'home' && input.query ? input.query : text });
   if (recognition.food.length === 0) {
     await ctx.reply('Не нашёл еды в сообщении. Напиши, например:\n«овсянка 100 г и 2 яйца»');
     return;

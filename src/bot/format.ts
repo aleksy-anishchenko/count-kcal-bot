@@ -20,16 +20,36 @@ export const formatDayLabel = (day: string): string => (day === dayKey() ? 'се
 export const formatNumber = (value: number | null | undefined): string =>
   (value == null ? '?' : String(Math.round(value)));
 
-export function formatTotals(summary: DaySummary): string {
-  return `${formatNumber(summary.kcal)} ккал · Б ${formatNumber(summary.protein)} / ` +
-    `Ж ${formatNumber(summary.fat)} / У ${formatNumber(summary.carbs)}`;
+export function formatTotals(summary: Omit<DaySummary, 'day'>): string {
+  const macro = (value: number | null, known: number) => {
+    const partial = known > 0 && known < summary.foodCount ? ` (по ${known} из ${summary.foodCount})` : '';
+    return formatNumber(value) + partial;
+  };
+  return `${formatNumber(summary.kcal)} ккал · Б ${macro(summary.protein, summary.proteinKnown)} / ` +
+    `Ж ${macro(summary.fat, summary.fatKnown)} / У ${macro(summary.carbs, summary.carbsKnown)}`;
 }
 
-export function formatFoodList(food: FoodItem[]): string {
+/** Складываем исходные значения до округления, как в дневной сводке SQLite. */
+export function formatMealTotals(food: FoodItem[]): string {
+  const macro = (key: 'protein' | 'fat' | 'carbs') => {
+    const values = food.map(item => item[key]).filter(n => n !== null);
+    return { sum: values.length ? values.reduce((a, b) => a + b, 0) : null, count: values.length };
+  };
+  const protein = macro('protein'), fat = macro('fat'), carbs = macro('carbs');
+  return formatTotals({
+    kcal: food.reduce((sum, item) => sum + (item.kcal ?? 0), 0), foodCount: food.length,
+    protein: protein.sum, proteinKnown: protein.count, fat: fat.sum, fatKnown: fat.count,
+    carbs: carbs.sum, carbsKnown: carbs.count,
+  });
+}
+
+export function formatFoodList(food: FoodItem[], { showCafe = true } = {}): string {
   return food
     .map((item) => {
       const amount = item.amount ? ` — ${item.amount}` : '';
-      return `• ${item.name}${amount} — ${formatNumber(item.kcal)} ккал ` +
+      const source = showCafe && item.details?.kind === 'vilka' ? ' · Вилка-Ложка'
+        : item.details?.kind === 'estimate' ? ' · оценка' : '';
+      return `• ${item.name}${source}${amount} — ${formatNumber(item.kcal)} ккал ` +
         `(Б${formatNumber(item.protein)} / Ж${formatNumber(item.fat)} / У${formatNumber(item.carbs)})`;
     })
     .join('\n');

@@ -60,20 +60,14 @@ test('штрихкод прочитан, товар с калориями: сч�
   assert.equal(aiCalls.length, 0);
 });
 
-test('товар с калориями и подпись без граммов: нейросеть считает порцию по числам из базы, без фото', async () => {
-  const { steps, aiCalls } = fakeSteps({
-    barcodes: [yogurt.barcode],
-    products: { [yogurt.barcode]: yogurt },
-    aiAnswers: [{ food: food(83), source: 'text', barcode: null }],
-  });
+test('половина известной упаковки считается без нейросети и без округления', async () => {
+  const { steps, aiCalls } = fakeSteps({ barcodes: [yogurt.barcode], products: { [yogurt.barcode]: yogurt } });
   const result = await recognizePhoto(photo('съел половину'), steps);
-
   assert.ok(result.status === 'recognized');
   assert.equal(result.recognition.source, 'barcode');
-  assert.equal(result.recognition.barcode, yogurt.barcode);
-  assert.equal(aiCalls[0].images, undefined);
-  assert.match(aiCalls[0].text ?? '', /66\.8 ккал/);
-  assert.match(aiCalls[0].text ?? '', /«съел половину»/);
+  assert.equal(result.recognition.food[0].kcal, 83.5);
+  assert.equal(result.recognition.food[0].amount, '125 г');
+  assert.equal(aiCalls.length, 0);
 });
 
 test('товар без калорий: нейросеть оценивает их на 100 г, порцию считаем арифметикой, source «name»', async () => {
@@ -92,17 +86,17 @@ test('товар без калорий: нейросеть оценивает и
   assert.equal(aiCalls.length, 0); // оценка — отдельный шаг, recognizeFood не нужен
 });
 
-test('товар без калорий и подпись без граммов: оценка на 100 г, потом порцию считает нейросеть', async () => {
-  const { steps, aiCalls } = fakeSteps({
+test('товар без калорий и половина упаковки — только запрос оценки на 100 г', async () => {
+  const { steps, aiCalls, estimates } = fakeSteps({
     barcodes: [productWithoutNutrition.barcode],
     products: { [productWithoutNutrition.barcode]: productWithoutNutrition },
-    aiAnswers: [{ food: food(40), source: 'text', barcode: null }],
   });
   const result = await recognizePhoto(photo('половину'), steps);
-
   assert.ok(result.status === 'recognized');
   assert.equal(result.recognition.source, 'name');
-  assert.match(aiCalls[0].text ?? '', /На 100 г: 80 ккал/);
+  assert.equal(result.recognition.food[0].kcal, 50);
+  assert.deepEqual(estimates, [productWithoutNutrition.barcode]);
+  assert.equal(aiCalls.length, 0);
 });
 
 test('штрихкода нет: фото и подпись уходят в нейросеть, базы не спрашиваются', async () => {
@@ -207,13 +201,13 @@ test('товар без калорий нашёлся по цифрам от м�
   assert.deepEqual(await recognizePhoto(photo(), steps), { status: 'product-not-estimated', product: productWithoutNutrition });
 });
 
-test('товар с калориями, подпись без граммов, нейросеть не поняла порцию: «product-not-estimated»', async () => {
-  const { steps } = fakeSteps({
-    barcodes: [yogurt.barcode],
-    products: { [yogurt.barcode]: yogurt },
-    aiAnswers: [{ food: [], source: 'text', barcode: null }],
-  });
-  assert.deepEqual(await recognizePhoto(photo('пару ложек'), steps), { status: 'product-not-estimated', product: yogurt });
+test('неясная подпись — уточнение до запроса оценки', async () => {
+  for (const product of [yogurt, productWithoutNutrition]) {
+    const { steps, aiCalls, estimates } = fakeSteps({ barcodes: [product.barcode], products: { [product.barcode]: product } });
+    assert.deepEqual(await recognizePhoto(photo('пару ложек'), steps), { status: 'portion-unclear', product });
+    assert.equal(estimates.length, 0);
+    assert.equal(aiCalls.length, 0);
+  }
 });
 
 test('ошибка нейросети не глотается: на неё отвечает error-handler', async () => {
@@ -222,4 +216,61 @@ test('ошибка нейросети не глотается: на неё от�
     throw new AiError('DeepSeek HTTP 500');
   };
   await assert.rejects(recognizePhoto(photo(), steps), AiError);
+});
+
+test('разные ракурсы одного штрихкода — одна проверка товара и одна порция', async () => {
+  const { steps, lookups } = fakeSteps({
+    barcodes: [yogurt.barcode, yogurt.barcode],
+    products: { [yogurt.barcode]: yogurt },
+  });
+  const result = await recognizePhoto({ images: [image(0), image(1)], caption: undefined }, steps);
+  assert.ok(result.status === 'recognized');
+  assert.equal(result.recognition.food.length, 1);
+  assert.equal(result.recognition.food[0].kcal, 167);
+  assert.deepEqual(lookups, [yogurt.barcode]);
+});
+
+test('альбом с разными штрихкодами — спрашиваем, не теряя второй товар', async () => {
+  const { steps, lookups } = fakeSteps({
+    barcodes: [yogurt.barcode, productWithoutNutrition.barcode],
+    products: { [yogurt.barcode]: yogurt },
+  });
+  const result = await recognizePhoto({ images: [image(0), image(1)], caption: undefined }, steps);
+  assert.deepEqual(result, { status: 'multiple-products' });
+  assert.deepEqual(lookups, []);
+});
+
+test('один штрихкод от модели не подменяет уже распознанные блюда', async () => {
+  const items = [...food(300), ...food(120)];
+  const { steps, lookups } = fakeSteps({
+    products: { [yogurt.barcode]: yogurt },
+    aiAnswers: [{ food: items, source: 'estimate', barcode: yogurt.barcode }],
+  });
+  const result = await recognizePhoto(photo(), steps);
+  assert.ok(result.status === 'recognized');
+  assert.deepEqual(result.recognition.food, items);
+  assert.equal(result.product, null);
+  assert.deepEqual(lookups, []);
+});
+
+test('неизвестный вес без подписи требует уточнения, с граммами — считаем', async () => {
+  const product = { ...yogurt, quantity: null };
+  const { steps } = fakeSteps({ barcodes: [yogurt.barcode], products: { [yogurt.barcode]: product } });
+  assert.deepEqual(await recognizePhoto(photo(), steps), { status: 'portion-unclear', product });
+  const result = await recognizePhoto(photo('2 по 125 г'), steps);
+  assert.ok(result.status === 'recognized');
+  assert.equal(result.recognition.food[0].kcal, 167);
+});
+
+test('напиток без КБЖУ — оценка запрашивается в тех же единицах, что и объём', async () => {
+  const drink = { ...productWithoutNutrition, quantity: '250 мл' };
+  const { steps } = fakeSteps({ barcodes: [drink.barcode], products: { [drink.barcode]: drink } });
+  steps.estimateNutrition = async product => {
+    assert.equal(product.basisUnit, 'ml');
+    return estimated(product);
+  };
+  const result = await recognizePhoto(photo('половину'), steps);
+  assert.ok(result.status === 'recognized');
+  assert.equal(result.recognition.food[0].amount, '125 мл');
+  assert.equal(result.recognition.food[0].kcal, 100);
 });

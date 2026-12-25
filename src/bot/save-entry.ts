@@ -1,9 +1,11 @@
-import { InlineKeyboard, type Context } from 'grammy';
+import { InlineKeyboard } from 'grammy';
+import type { Draft } from '../db/drafts.ts';
 import { addEntry, findDuplicateEntry, getDaySummary } from '../db/entries.ts';
 import type { Product } from '../products/product.ts';
 import type { Recognition } from '../recognition/types.ts';
-import { formatDayLabel, formatFoodList, formatSourceNote, formatTime, formatTotals } from './format.ts';
-import { getUserId, replyLong } from './telegram-helpers.ts';
+import { formatDayLabel, formatFoodList, formatMealTotals, formatSourceNote, formatTime, formatTotals } from './format.ts';
+import type { BotContext } from './context.ts';
+import { albumMemberKeys, getUserId, messageKey, replyLong } from './telegram-helpers.ts';
 
 const DUPLICATE_WINDOW_MS = 30 * 60_000;
 
@@ -14,6 +16,8 @@ export type EntryMeta = {
   sentAt: Date;
   kind: 'text' | 'photo';
   product?: Product | null;
+  draft?: Draft;
+  skippedFragments?: string[];
 };
 
 /**
@@ -21,34 +25,43 @@ export type EntryMeta = {
  * Продукт без калорий не записываем — он испортил бы итог дня, — но называем, чтобы он не пропал молча.
  */
 export async function saveAndReply(
-  ctx: Context,
+  ctx: BotContext,
   recognition: Recognition,
-  { entryText, sentAt, kind, product = null }: EntryMeta,
+  { entryText, sentAt, kind, product = null, draft, skippedFragments = [] }: EntryMeta,
 ): Promise<void> {
   // Ответ на прошлое сообщение мог не дойти, и человек отправил текст снова. Записываем всё равно
   // (вдруг это второй кофе), но предупреждаем. Ищем до сохранения, иначе найдём саму эту запись.
   // Фото не проверяем: без подписи все они «📷 фото».
   const duplicate = kind === 'text'
-    ? findDuplicateEntry(getUserId(ctx), entryText, new Date(sentAt.getTime() - DUPLICATE_WINDOW_MS))
+    ? findDuplicateEntry(getUserId(ctx), entryText, new Date(sentAt.getTime() - DUPLICATE_WINDOW_MS), sentAt)
     : null;
 
   const food = recognition.food.filter((item) => item.kcal !== null);
   const skipped = recognition.food.filter((item) => item.kcal === null).map((item) => item.name);
-  const { id, day } = addEntry(getUserId(ctx), entryText, food, sentAt);
+  const entry = addEntry(getUserId(ctx), entryText, food, sentAt,
+    draft?.key ?? messageKey(ctx), albumMemberKeys(ctx), draft);
+  if (!entry) return;
+  const { id, day } = entry;
+  ctx.committed = { kind: 'saved', day };
 
   const lines = [
     '✅ Записал',
     '',
     formatFoodList(food),
+    ...(food.some(item => item.details) ? [`За этот приём пищи: ${formatMealTotals(food)}`] : []),
     '',
     `Итого за ${formatDayLabel(day)}: ${formatTotals(getDaySummary(getUserId(ctx), day))}`,
   ];
+  if (skippedFragments.length) lines.push('', `Пропустил по твоему выбору: ${skippedFragments.join(', ')}.`);
   if (skipped.length > 0) {
     lines.push('', `⚠️ Не записал — не смог оценить калории: ${skipped.join(', ')}. ` +
       'Напиши отдельно, что это и сколько, — посчитаю.');
   }
   const sourceNote = formatSourceNote(recognition.source, product);
   if (sourceNote) lines.push('', sourceNote);
+  if (product && ctx.album && ctx.album.length > 1) {
+    lines.push('Учёл фото как ракурсы одного товара. Если были и другие блюда, пришли их отдельно.');
+  }
   if (duplicate) {
     lines.push('', `⚠️ Точно такое же сообщение уже записано в ${formatTime(new Date(duplicate.createdAt))}. ` +
       'Если это повтор — нажми «↩️ Отменить».');

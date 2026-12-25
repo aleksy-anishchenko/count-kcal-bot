@@ -34,6 +34,7 @@ clearFeature.command('clear', async (ctx) => {
 clearFeature.callbackQuery(/^clear:(\d{4}-\d{2}-\d{2}):(\d+)$/, async (ctx) => {
   const day = ctx.match[1];
   const removedCount = deleteDayEntries(getUserId(ctx), day, Number(ctx.match[2]));
+  if (removedCount > 0) ctx.committed = { kind: 'cleared', day };
   const leftCount = getDaySummary(getUserId(ctx), day).foodCount;
   // Без ответа на кнопке долго крутились бы «часики».
   await ctx.answerCallbackQuery();

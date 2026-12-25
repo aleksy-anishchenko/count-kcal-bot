@@ -15,8 +15,15 @@ test('formatNumber: округляет, null и undefined показывает �
 });
 
 test('formatTotals: ккал и БЖУ округлены', () => {
-  const summary = { day: '2026-10-20', kcal: 1234.4, protein: 50.4, fat: 30, carbs: 100, foodCount: 3 };
+  const summary = { day: '2026-10-20', kcal: 1234.4, protein: 50.4, fat: 30, carbs: 100, foodCount: 3,
+    proteinKnown: 3, fatKnown: 3, carbsKnown: 3 };
   assert.equal(formatTotals(summary), '1234 ккал · Б 50 / Ж 30 / У 100');
+});
+
+test('formatTotals отличает часть данных от нуля и отсутствующего значения', () => {
+  const summary = { day: '2026-10-20', kcal: 240, protein: 12, fat: null, carbs: 0, foodCount: 3,
+    proteinKnown: 2, fatKnown: 0, carbsKnown: 3 };
+  assert.equal(formatTotals(summary), '240 ккал · Б 12 (по 2 из 3) / Ж ? / У 0');
 });
 
 test('formatFoodList: с количеством и без, null-поля как «?»', () => {
@@ -47,7 +54,8 @@ test('formatSourceNote с товаром: Роскачество всегда с
 
 test('formatRemovedEntry: текст без кавычек; опустевший день — «записей больше нет»', () => {
   const removed = { id: 1, day: '2026-10-19', createdAt: '2026-10-19T09:05:00Z', text: 'йогурт «Чудо»' };
-  const empty = { day: '2026-10-19', kcal: 0, protein: 0, fat: 0, carbs: 0, foodCount: 0 };
+  const empty = { day: '2026-10-19', kcal: 0, protein: 0, fat: 0, carbs: 0, foodCount: 0,
+    proteinKnown: 0, fatKnown: 0, carbsKnown: 0 };
   assert.equal(formatRemovedEntry(removed, empty), '↩️ Удалил запись от пн, 19.10 12:05:\nйогурт «Чудо»\n\nЗа пн, 19.10 записей больше нет.');
   assert.match(formatRemovedEntry(removed, { ...empty, kcal: 300, foodCount: 2 }), /Итого за пн, 19\.10: 300 ккал/);
 });

@@ -2,9 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeRecognition } from './normalize.ts';
 
-test('числа строками: «1 200», «9,5», «1,200», «260 ккал»', () => {
-  const { food } = normalizeRecognition({ food: [{ name: 'x', kcal: '1 200', protein: '9,5', fat: '1,200', carbs: '260 ккал' }] });
-  assert.deepEqual(food, [{ name: 'x', amount: null, kcal: 1200, protein: 9.5, fat: 1200, carbs: 260 }]);
+test('числа строками с верной единицей и без неё', () => {
+  const { food } = normalizeRecognition({ food: [{ name: 'x', kcal: '1 200 ккал', protein: '9,5', fat: '0,125 г', carbs: '2.6 g' }] });
+  assert.deepEqual(food, [{ name: 'x', amount: null, kcal: 1200, protein: 9.5, fat: 0.125, carbs: 2.6 }]);
+});
+
+test('чужая единица, диапазон или неоднозначное число не становятся калориями или граммами', () => {
+  for (const kcal of ['150 кДж', '100–200 ккал', '1,200', '12 34', '15 г', '12.3.4', '2 порции', Infinity]) {
+    const { food } = normalizeRecognition({ food: [{ name: 'x', kcal, protein: '5 мг', fat: '2 ккал', carbs: '3–4' }] });
+    assert.deepEqual(food, [{ name: 'x', amount: null, kcal: null, protein: null, fat: null, carbs: null }]);
+  }
 });
 
 test('отрицательное число и не-число → null', () => {
@@ -12,9 +19,9 @@ test('отрицательное число и не-число → null', () => 
   assert.deepEqual(food, [{ name: 'x', amount: null, kcal: null, protein: null, fat: null, carbs: null }]);
 });
 
-test('округление: ккал до целого, БЖУ до одной десятой', () => {
+test('сохраняем точность до вывода пользователю', () => {
   const { food } = normalizeRecognition({ food: [{ name: 'x', kcal: 99.6, protein: 1.26, fat: 0.04, carbs: 2 }] });
-  assert.deepEqual(food, [{ name: 'x', amount: null, kcal: 100, protein: 1.3, fat: 0, carbs: 2 }]);
+  assert.deepEqual(food, [{ name: 'x', amount: null, kcal: 99.6, protein: 1.26, fat: 0.04, carbs: 2 }]);
 });
 
 test('amount числом превращается в строку', () => {

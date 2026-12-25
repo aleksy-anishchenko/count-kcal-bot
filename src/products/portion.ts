@@ -1,51 +1,68 @@
+import { parsePortion, portionAmount, type Quantity } from '../nutrition/portion.ts';
+import { scale } from '../nutrition/scale.ts';
 import type { Recognition } from '../recognition/types.ts';
-import type { ProductWithNutrition } from './product.ts';
+import type { Product, ProductWithNutrition } from './product.ts';
 
-// Миллилитры считаем граммами: для напитков разница в пределах погрешности.
-// Длинные единицы раньше коротких, иначе «гр» совпало бы как «г».
-const GRAMS_RE = /(\d+(?:[.,]\d+)?)\s*(кг|kg|мл|ml|грамм(?:ов|а)?|гр|г|g|л|l)(?![a-zа-яё])/i;
-
-export function parseGrams(text: string | null | undefined): number | null {
-  const match = text?.match(GRAMS_RE);
-  if (!match) return null;
-  const value = parseFloat(match[1].replace(',', '.'));
-  const unit = match[2].toLowerCase();
-  const grams = ['кг', 'kg', 'л', 'l'].includes(unit) ? value * 1000 : value;
-  return grams > 0 ? Math.round(grams) : null;
+/** В базе бывают «400 g e», «4×125 г», «930 г, 900 мл». */
+function packageSize(product: Product) {
+  const text = product.quantity?.trim().replace(/\s*[℮e]$/i, '') ?? '';
+  const measures = text.split(/(?<=[а-яa-z]),\s*/i).map(parsePortion);
+  let size = measures[0];
+  if (measures.length > 1) {
+    const [a, b] = measures;
+    if (measures.length !== 2 || a?.kind !== 'amount' || b?.kind !== 'amount' || a.amount.unit === b.amount.unit) {
+      return null;
+    }
+    size = a.amount.unit === (product.basisUnit ?? 'g') ? a : b;
+  }
+  if (!size || size.kind === 'servings') return null;
+  return { whole: portionAmount(size), piece: size.kind === 'each' ? size.each : undefined };
 }
 
-/** Порция: граммы из подписи, иначе вся упаковка, иначе 100 г — с пометкой в amount. */
-export function recognitionFromProduct(product: ProductWithNutrition, caption: string | null | undefined): Recognition {
-  const gramsFromCaption = parseGrams(caption);
-  const gramsFromPackage = parseGrams(product.quantity);
+export type ProductPortion = { quantity: Quantity; amount: string };
 
-  let grams: number;
-  let amount: string;
-  if (gramsFromCaption !== null) {
-    grams = gramsFromCaption;
-    amount = `${grams} г`;
-  } else if (gramsFromPackage !== null) {
-    grams = gramsFromPackage;
-    amount = `вся упаковка, ${grams} г`;
-  } else {
-    grams = 100;
-    amount = '100 г (порция не указана)';
-  }
+/** Подпись имеет приоритет. Непонятная подпись не означает «съел всё». */
+export function productPortion(product: Product, caption?: string | null): ProductPortion | null {
+  const pack = packageSize(product);
+  const text = caption?.trim();
+  const portion = text ? parsePortion(text) : null;
+  // В наборе «4 × 125 г» порция может означать как одну штуку, так и несколько.
+  if (pack?.piece && portion?.kind === 'servings' && portion.unit === 'serving') return null;
+  const quantity = portion ? portionAmount(portion, pack?.whole, pack?.piece) : text ? null : pack?.whole;
+  if (!quantity) return null;
 
-  const factor = grams / 100;
-  const scale = (per100: number | null, digits: number): number | null =>
-    (per100 === null ? null : Math.round(per100 * factor * 10 ** digits) / 10 ** digits);
+  // Не смешиваем известные единицы. Если база напитка не указана, явно отмечаем приближение.
+  if (product.basisUnit && quantity.unit !== product.basisUnit) return null;
+  if (!product.basisUnit && pack?.whole && quantity.unit !== pack.whole.unit) return null;
+  const value = Number(quantity.value.toFixed(6)).toString().replace('.', ',');
+  const unit = quantity.unit === 'g' ? 'г' : 'мл';
+  const note = quantity.unit === 'ml' && !product.basisUnit ? ` (≈ ${value} г)` : '';
+  return { quantity, amount: `${text ? '' : 'вся упаковка, '}${value} ${unit}${note}` };
+}
 
+/** Сохраняем точные числа до суммирования всего дня. */
+export function calculateProduct(product: ProductWithNutrition, { quantity, amount }: ProductPortion): Recognition {
+  const { value } = quantity;
   return {
     food: [{
       name: product.name,
       amount,
-      kcal: scale(product.kcal100, 0),
-      protein: scale(product.protein100, 1),
-      fat: scale(product.fat100, 1),
-      carbs: scale(product.carbs100, 1),
+      kcal: scale(product.kcal100, value),
+      protein: scale(product.protein100, value),
+      fat: scale(product.fat100, value),
+      carbs: scale(product.carbs100, value),
     }],
     source: product.nutritionEstimated ? 'name' : 'barcode',
     barcode: product.barcode,
   };
+}
+
+/** Совместимость с прямыми вызовами для одной порции с округлёнными ккал. */
+export function recognitionFromProduct(product: ProductWithNutrition, caption?: string | null): Recognition | null {
+  const portion = productPortion(product, caption);
+  if (!portion) return null;
+  const result = calculateProduct(product, portion);
+  const item = result.food[0];
+  if (item.kcal !== null) item.kcal = Math.round(item.kcal);
+  return result;
 }

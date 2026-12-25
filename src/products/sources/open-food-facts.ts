@@ -1,19 +1,14 @@
 // Условие Open Food Facts: один запрос — одно реальное сканирование, поэтому повторные сканы — из кэша.
 
+import { nutrientValue } from '../../nutrition/values.ts';
+import { networkSignal } from '../../utils/deadline.ts';
 import { toTrimmedString } from '../../utils/text.ts';
 import type { Product } from '../product.ts';
 import { USER_AGENT } from './user-agent.ts';
 
 const API_URL = 'https://world.openfoodfacts.org/api/v2/product/';
 const PAGE_URL = 'https://world.openfoodfacts.org/product/';
-const FIELDS = 'product_name_ru,product_name,brands,quantity,ingredients_text_ru,ingredients_text,nutriments';
-
-// В базе числа бывают строками.
-function toNutrientValue(value: unknown): number | null {
-  const result = typeof value === 'number' ? value
-    : typeof value === 'string' ? parseFloat(value.replace(',', '.')) : NaN;
-  return Number.isFinite(result) && result >= 0 ? result : null;
-}
+const FIELDS = 'product_name_ru,product_name,brands,quantity,ingredients_text_ru,ingredients_text,nutriments,nutrition_data_per';
 
 /** null — товара нет или нет даже названия. Без калорий товар полезен: их оценит нейросеть. */
 export function parseOpenFoodFactsProduct(barcode: string, data: unknown): Product | null {
@@ -28,18 +23,23 @@ export function parseOpenFoodFactsProduct(barcode: string, data: unknown): Produ
   const name = brand && !baseName.toLowerCase().includes(brand.toLowerCase()) ? `${brand} ${baseName}` : baseName;
 
   const nutriments = (product.nutriments ?? {}) as Record<string, unknown>;
-  const kcal100 = toNutrientValue(nutriments['energy-kcal_100g']);
+  const kcal100 = nutrientValue(nutriments['energy-kcal_100g'], 'kcal');
+  // В Open Food Facts ключи *_100g общие для 100 г и 100 мл.
+  // Объём упаковки сам по себе не доказывает, что числа в таблице даны на 100 мл.
+  const basis = toTrimmedString(product.nutrition_data_per)?.toLowerCase().replace(/\s/g, '');
+  const basisUnit = basis === '100ml' ? 'ml' : basis === '100g' ? 'g' : undefined;
 
   return {
     barcode,
     name,
     quantity: toTrimmedString(product.quantity),
     composition: toTrimmedString(product.ingredients_text_ru) ?? toTrimmedString(product.ingredients_text),
+    ...(basisUnit && { basisUnit }),
     kcal100,
     // БЖУ без калорий для пересчёта бесполезны.
-    protein100: kcal100 === null ? null : toNutrientValue(nutriments.proteins_100g),
-    fat100: kcal100 === null ? null : toNutrientValue(nutriments.fat_100g),
-    carbs100: kcal100 === null ? null : toNutrientValue(nutriments.carbohydrates_100g),
+    protein100: kcal100 === null ? null : nutrientValue(nutriments.proteins_100g, 'g'),
+    fat100: kcal100 === null ? null : nutrientValue(nutriments.fat_100g, 'g'),
+    carbs100: kcal100 === null ? null : nutrientValue(nutriments.carbohydrates_100g, 'g'),
     nutritionEstimated: false,
     origin: 'off',
     link: `${PAGE_URL}${barcode}`,
@@ -50,7 +50,7 @@ export function parseOpenFoodFactsProduct(barcode: string, data: unknown): Produ
 export async function lookupOpenFoodFacts(barcode: string): Promise<Product | null> {
   const res = await fetch(`${API_URL}${barcode}.json?fields=${FIELDS}`, {
     headers: { 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(10_000),
+    signal: networkSignal(10_000),
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Open Food Facts HTTP ${res.status}`);

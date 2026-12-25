@@ -1,10 +1,22 @@
 import { GrammyError, type Context, type InlineKeyboard } from 'grammy';
-import { config } from '../config.ts';
+import type { BotContext } from './context.ts';
 
 export const MESSAGE_MAX_LENGTH = 4096;
 
 /** `!` безопасен: access.ts пропускает дальше только апдейты с автором. */
 export const getUserId = (ctx: Context): number => ctx.from!.id;
+
+/** У всех фото одного альбома общий ключ. Два разных сообщения с одинаковым текстом имеют разные ключи. */
+export function messageKey(ctx: Context): string {
+  const msg = ctx.message;
+  if (!msg) throw new Error('Для записи нужно входящее сообщение');
+  const id = msg.media_group_id ? `album:${msg.media_group_id}` : `message:${msg.message_id}`;
+  return `${ctx.me.id}:${msg.chat.id}:${id}`;
+}
+
+export function albumMemberKeys(ctx: BotContext): string[] {
+  return ctx.album?.map((message) => `${ctx.me.id}:${message.chat.id}:message:${message.message_id}`) ?? [];
+}
 
 export function splitMessage(text: string): string[] {
   const chunks: string[] = [];
@@ -57,15 +69,4 @@ export async function removeKeyboard(ctx: Context): Promise<void> {
   } catch (err) {
     if (!(err instanceof GrammyError)) throw err;
   }
-}
-
-/** В URL файла есть токен; если URL попадёт в ошибку, hide-token-in-logs.ts его скроет. */
-export async function downloadFile(ctx: Context, fileId: string): Promise<Uint8Array> {
-  const file = await ctx.api.getFile(fileId);
-  if (!file.file_path) throw new Error('Telegram не вернул file_path');
-  const res = await fetch(`https://api.telegram.org/file/bot${config.botToken}/${file.file_path}`, {
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!res.ok) throw new Error(`Telegram: не удалось скачать файл, HTTP ${res.status}`);
-  return new Uint8Array(await res.arrayBuffer());
 }

@@ -36,7 +36,7 @@ async function lookupDatabases(barcode: string): Promise<Product | null> {
     try {
       product = await database.lookup(barcode);
     } catch (err) {
-      console.warn(`${database.name} недоступен:`, err);
+      console.warn(`${database.name} недоступен:`, err instanceof Error ? err.name : 'ошибка запроса');
       continue;
     }
     if (!product) continue;

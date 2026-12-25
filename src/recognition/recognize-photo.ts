@@ -3,9 +3,8 @@
 
 import { readBarcode } from '../products/barcode.ts';
 import { findProduct } from '../products/find-product.ts';
-import { parseGrams, recognitionFromProduct } from '../products/portion.ts';
+import { calculateProduct, productPortion } from '../products/portion.ts';
 import { hasNutrition, type Product, type ProductWithNutrition } from '../products/product.ts';
-import { buildPortionPrompt } from '../products/product-prompt.ts';
 import { estimateNutrition } from './estimate-nutrition.ts';
 import { recognizeFood, type RecognitionInput } from './recognize-food.ts';
 import type { Image, Recognition } from './types.ts';
@@ -18,6 +17,8 @@ export type PhotoInput = {
 /** Записывается только 'recognized' — в нём есть хотя бы одна калория. */
 export type PhotoRecognition =
   | { status: 'recognized'; recognition: Recognition; product: Product | null }
+  | { status: 'multiple-products' }
+  | { status: 'portion-unclear'; product: Product }
   | { status: 'product-not-estimated'; product: Product }
   | { status: 'unknown-barcode'; barcode: string }
   | { status: 'nothing-recognized' };
@@ -34,70 +35,47 @@ const realSteps: PhotoSteps = { readBarcode, findProduct, recognizeFood, estimat
 
 /** AiError пробрасывает: на неё отвечает bot/error-handler.ts. */
 export async function recognizePhoto({ images, caption }: PhotoInput, steps: PhotoSteps = realSteps): Promise<PhotoRecognition> {
-  // В альбоме берём первый товар, который нашёлся.
-  const decodedBarcodes: string[] = [];
-  let product: Product | null = null;
+  // Одинаковый код на разных ракурсах — одна упаковка. Разные товары нельзя сводить к первому.
+  let barcode: string | null = null;
   for (const image of images) {
     const code = await steps.readBarcode(image.bytes);
-    if (!code || decodedBarcodes.includes(code)) continue;
-    decodedBarcodes.push(code);
-    product = await steps.findProduct(code);
-    if (product) break;
+    if (!code) continue;
+    if (barcode && barcode !== code) return { status: 'multiple-products' };
+    barcode = code;
   }
 
-  let recognition: Recognition;
-  if (product) {
-    ({ recognition, product } = await recognizeProduct(product, caption, steps));
-  } else {
-    recognition = await steps.recognizeFood({ text: caption, images });
-
-    // Декодер мог не разобрать полоски, а модель — прочитать цифры под ними. Коды декодера
-    // второй раз не ищем: их в базах уже не нашли.
-    if (recognition.barcode && !decodedBarcodes.includes(recognition.barcode)) {
-      const productByModelBarcode = await steps.findProduct(recognition.barcode);
-      if (productByModelBarcode) {
-        ({ recognition, product } = await recognizeProduct(productByModelBarcode, caption, steps));
-      }
-    }
+  if (barcode) {
+    const product = await steps.findProduct(barcode);
+    if (product) return recognizeProduct(product, caption, steps);
   }
 
-  const barcode = decodedBarcodes[0] ?? recognition.barcode;
-  const caloriesCount = recognition.food.filter((item) => item.kcal !== null).length;
-  const productInfo = product
-    ? `${product.origin}: ${product.name}, ккал в базе: ${product.nutritionEstimated ? 'оценка' : hasNutrition(product) ? 'да' : 'нет'}`
-    : 'нет';
-  console.log(`Фото (${images.length}): штрихкод ${barcode ?? 'нет'}, товар в базе ${productInfo}, ` +
-    `подпись: ${caption ? 'есть' : 'нет'}, источник: ${recognition.source}, продуктов с ккал: ${caloriesCount}`);
-
-  // Запись «? ккал» только испортила бы итог дня — вместо неё бот объяснит, что делать.
-  if (caloriesCount === 0) {
-    if (product) return { status: 'product-not-estimated', product };
-    if (barcode) return { status: 'unknown-barcode', barcode };
-    return { status: 'nothing-recognized' };
+  const recognition = await steps.recognizeFood({ text: caption, images });
+  // Модель иногда читает цифры лучше декодера. Не заменяем несколько блюд одним товаром.
+  if (recognition.food.length <= 1 && recognition.barcode && recognition.barcode !== barcode) {
+    if (barcode && images.length > 1) return { status: 'multiple-products' };
+    const product = await steps.findProduct(recognition.barcode);
+    if (product) return recognizeProduct(product, caption, steps);
   }
-  return { status: 'recognized', recognition, product };
+  if (recognition.food.some((item) => item.kcal !== null)) {
+    return { status: 'recognized', recognition, product: null };
+  }
+  const unknown = barcode ?? recognition.barcode;
+  return unknown ? { status: 'unknown-barcode', barcode: unknown } : { status: 'nothing-recognized' };
 }
 
-/**
- * Нет чисел в базе — сначала оценка на 100 г. Порция ясна (граммы в подписи или вся упаковка) —
- * арифметика, подпись без граммов («съел половину») — нейросеть. Товар возвращается уже с калориями.
- */
 async function recognizeProduct(
   product: Product,
   caption: string | undefined,
   steps: PhotoSteps,
-): Promise<{ recognition: Recognition; product: Product }> {
-  const withNutrition = hasNutrition(product) ? product : await steps.estimateNutrition(product);
-  if (!withNutrition) {
-    return { recognition: { food: [], source: 'name', barcode: product.barcode }, product };
-  }
+): Promise<PhotoRecognition> {
+  const portion = productPortion(product, caption);
+  if (!portion) return { status: 'portion-unclear', product };
 
-  if (!caption || parseGrams(caption) !== null) {
-    return { recognition: recognitionFromProduct(withNutrition, caption), product: withNutrition };
-  }
-  const recognition = await steps.recognizeFood({ text: buildPortionPrompt(withNutrition, caption) });
-  return {
-    recognition: { ...recognition, source: withNutrition.nutritionEstimated ? 'name' : 'barcode', barcode: product.barcode },
-    product: withNutrition,
-  };
+  // При неизвестной основе оценку запрашиваем в единицах съеденной порции.
+  const withNutrition = hasNutrition(product) ? product
+    : await steps.estimateNutrition({ ...product, basisUnit: product.basisUnit ?? portion.quantity.unit });
+  if (!withNutrition) return { status: 'product-not-estimated', product };
+  const exact = withNutrition.basisUnit === product.basisUnit ? portion : productPortion(withNutrition, caption);
+  if (!exact) return { status: 'portion-unclear', product: withNutrition };
+  return { status: 'recognized', recognition: calculateProduct(withNutrition, exact), product: withNutrition };
 }
