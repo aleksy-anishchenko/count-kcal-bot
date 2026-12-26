@@ -104,6 +104,24 @@ async function saveMeal(ctx: BotContext, meal: MenuMeal, draft?: Draft): Promise
   if (draft) await removeKeyboard(ctx);
 }
 
+async function showCafe(ctx: BotContext, cached: ReturnType<typeof readIndex>) {
+  if (!cached) {
+    await ctx.reply('Меню Барнаула пока недоступно. Попробуй /vl позже или начни с «Дома» для обычной оценки.');
+    return;
+  }
+  const { index, stale } = cached;
+  await ctx.reply(`🍽 Вилка-Ложка · Барнаул · все кафе\n${period(index)} · позиций: ${index.items.length}\n` +
+    (stale ? '⚠️ Это сохранённая копия, актуальность не подтверждена.\n' : '') +
+    '\nНапиши «2 филе минтая, цезарь и пюре» или «/vl пюре 100 г». ' +
+    'Без веса возьму порцию из меню. Начни с «Дома» для обычной оценки.',
+  { reply_markup: new InlineKeyboard().url('Меню на сайте', 'https://vilka-lozhka.ru/catalog/') });
+}
+
+menuFeature.callbackQuery('nav:vl', async ctx => {
+  await ctx.answerCallbackQuery();
+  await showCafe(ctx, readIndex());
+});
+
 /** false — сообщение остаётся в обычном распознавании текста. */
 export async function handleMenuText(ctx: BotContext, text: string, input: Input, sentAt: Date): Promise<boolean> {
   const user = getUserId(ctx);
@@ -118,18 +136,14 @@ export async function handleMenuText(ctx: BotContext, text: string, input: Input
   const cached = readIndex(sentAt);
   if (!cached) {
     if (!explicit) return false;
-    await ctx.reply('Меню Барнаула пока недоступно. Попробуй /vl позже или начни с «Дома» для обычной оценки.');
+    await showCafe(ctx, cached);
     return true;
   }
   const { index, stale } = cached;
   const lines = matchMeal(input.query, index.items);
   if (!explicit && !looksLikeMenu(lines)) return false;
   if (!lines.length) {
-    await ctx.reply(`🍽 Вилка-Ложка · Барнаул · все кафе\n${period(index)} · позиций: ${index.items.length}\n` +
-      (stale ? '⚠️ Это сохранённая копия, актуальность не подтверждена.\n' : '') +
-      '\nНапиши «2 филе минтая, цезарь и пюре» или «/vl пюре 100 г». ' +
-      'Без веса возьму порцию из меню. Начни с «Дома» для обычной оценки.',
-    { reply_markup: new InlineKeyboard().url('Меню на сайте', 'https://vilka-lozhka.ru/catalog/') });
+    await showCafe(ctx, cached);
     return true;
   }
   if (lines.length > 12) {

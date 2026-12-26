@@ -8,7 +8,7 @@ import { getUserId } from '../telegram-helpers.ts';
 
 export const weekFeature = new Composer<BotContext>();
 
-weekFeature.command('week', async (ctx) => {
+async function showWeek(ctx: BotContext) {
   const today = dayKey(new Date(), ctx.timeZone);
   const summaries = getDaySummaries(getUserId(ctx), lastDays(7, today));
 
@@ -32,4 +32,10 @@ weekFeature.command('week', async (ctx) => {
     '',
     averageLine,
   ].join('\n'));
+}
+
+weekFeature.command('week', showWeek);
+weekFeature.callbackQuery('nav:week', async ctx => {
+  await ctx.answerCallbackQuery();
+  await showWeek(ctx);
 });

@@ -1,6 +1,7 @@
-import type { BotError } from 'grammy';
+import { type BotError, HttpError } from 'grammy';
 import { AiError, IncompleteResponseError, TruncatedResponseError } from '../recognition/recognize-food.ts';
 import type { BotContext } from './context.ts';
+import { networkFailure } from './entry-reply.ts';
 import { formatDayLabel } from './format.ts';
 import { ImageSizeError } from './photo-files.ts';
 
@@ -21,7 +22,9 @@ function errorMessage(error: unknown): string {
 export async function handleBotError({ ctx, error }: BotError<BotContext>): Promise<void> {
   // В полной ошибке могут быть текст дневника, фрагмент ответа модели или адрес с токеном.
   const stage = ctx.committed ? 'после записи в базу' : 'при обработке сообщения';
-  console.error(`Ошибка ${stage}:`, error instanceof Error ? error.name : 'неизвестная ошибка');
+  const kind = error instanceof HttpError ? 'HttpError ' + networkFailure(error)
+    : error instanceof Error ? error.name : 'неизвестная ошибка';
+  console.error(`Ошибка ${stage}:`, kind);
   try {
     if (ctx.committed) {
       const { kind, day } = ctx.committed;
@@ -40,6 +43,8 @@ export async function handleBotError({ ctx, error }: BotError<BotContext>): Prom
         : errorMessage(error) + ' Обед пока не записан.');
     } else if (ctx.callbackQuery) {
       await ctx.answerCallbackQuery({ text: '😕 Что-то пошло не так' });
+    } else if (ctx.message && error instanceof HttpError && (ctx.hasCommand(['start', 'help']) || ctx.message.text?.trim() === '/')) {
+      await ctx.reply('Не удалось отправить меню. Попробуй /help или открой «Приложение» рядом с полем ввода.');
     } else if (ctx.message) {
       await ctx.reply(errorMessage(error));
     }

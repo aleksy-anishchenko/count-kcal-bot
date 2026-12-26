@@ -28,16 +28,23 @@ async function launch(page: Page, initData: string) {
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const heading = (page: Page, name: string) => page.getByRole('heading', { name, exact: true })
 
-test('у допущенного участника автоматически сохраняется зона и работает переход к боту', async ({ page }) => {
-  const login = page.waitForRequest('**/api/auth/telegram')
-  await launch(page, signed(102))
+async function checkChatAccess(page: Page) {
   await expect(heading(page, 'Доступ открыт')).toBeVisible()
-  expect((await login).postDataJSON().timeZone).toBe('Europe/Moscow')
-  await expect(page.getByText(/^Москва ·/)).toBeVisible()
+  await expect(page.getByText('Можно сразу написать боту, что съели, или отправить фото блюда.')).toBeVisible()
+  await expect(page.getByText('Чтобы увидеть список команд, введите в чате «/».')).toBeVisible()
+  await expect(page.getByText(/старт|\/start/i)).toHaveCount(0)
   await expect(button(page, 'Создать ссылку')).toHaveCount(0)
   await button(page, 'Перейти в чат').click()
   await expect(page.locator('body')).toHaveAttribute('data-chat', 'https://t.me/KcalDiaryBot')
   await expect(page.locator('body')).toHaveAttribute('data-closed', 'yes')
+}
+
+test('у допущенного участника автоматически сохраняется зона и работает переход к боту', async ({ page }) => {
+  const login = page.waitForRequest('**/api/auth/telegram')
+  await launch(page, signed(102))
+  expect((await login).postDataJSON().timeZone).toBe('Europe/Moscow')
+  await expect(page.getByText(/^Москва ·/)).toBeVisible()
+  await checkChatAccess(page)
 })
 
 test('приглашение открывает Mini App, после принятия сразу доступен чат', async ({ page, browser }) => {
@@ -55,9 +62,7 @@ test('приглашение открывает Mini App, после приня�
     await expect(heading(guest, 'Вас пригласили вести дневник')).toBeVisible()
     await expect(guest.getByText(/^Барнаул ·/)).toBeVisible()
     await button(guest, 'Принять приглашение').click()
-    await expect(heading(guest, 'Доступ открыт')).toBeVisible()
-    await expect(button(guest, 'Перейти в чат')).toBeVisible()
-    await expect(button(guest, 'Создать ссылку')).toHaveCount(0)
+    await checkChatAccess(guest)
     expect(await guest.evaluate(() => document.body.scrollWidth)).toBe(320)
     await launch(page, signed(101))
     await expect(page.getByText('ID 203')).toBeVisible()

@@ -63,7 +63,8 @@ test('без Main Mini App ссылка открывает чат, право н
   const reply = await tg.sendText(command, guest);
   assert.ok(!JSON.stringify(reply).includes(code));
   assert.deepEqual(structuredClone(reply.find(call => call.method === 'sendMessage')?.payload.reply_markup), {
-    inline_keyboard: [[{ text: 'Открыть Mini App', web_app: { url: policy.miniAppUrl } }]],
+    inline_keyboard: [[{ text: 'Открыть Mini App', web_app: { url: policy.miniAppUrl } }],
+      [{ text: 'Команды', callback_data: 'nav:menu' }]],
   });
   assert.equal((await login(other)).statusCode, 403);
   assert.equal((await client(t, other).login(guest.userId)).statusCode, 403);

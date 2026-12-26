@@ -1,9 +1,10 @@
-import { InlineKeyboard, type NextFunction } from 'grammy';
+import type { NextFunction } from 'grammy';
 import { hasAccess, type AccessPolicy } from '../access.ts';
 import { config } from '../config.ts';
 import { pendingInvite, rememberInvite } from '../db/invites.ts';
 import { markBeforeSetup, profileTimeZone } from '../db/profiles.ts';
 import type { BotContext } from './context.ts';
+import { replyWithMenu, setupKeyboard } from './entry-reply.ts';
 import { messageKey } from './telegram-helpers.ts';
 
 export async function accessMiddleware(ctx: BotContext, next: NextFunction, policy: AccessPolicy = config): Promise<void> {
@@ -15,16 +16,16 @@ export async function accessMiddleware(ctx: BotContext, next: NextFunction, poli
   const zone = profileTimeZone(id);
   if (policy.miniAppUrl && (!allowed || !zone)) {
     if (ctx.callbackQuery) {
-      await ctx.answerCallbackQuery({ text: allowed ? 'Сначала открой Mini App через /start.' : '⛔ Доступ закрыт' });
+      const waiting = ctx.callbackQuery.data === 'nav:menu' && policy.ownerId && pendingInvite(policy.ownerId, id);
+      await ctx.answerCallbackQuery({ text: allowed || waiting ? 'Сначала открой Mini App, затем вернись к командам.' : '⛔ Доступ закрыт' });
     } else if (ctx.message) {
       // Повтор /start восстанавливает кнопку, даже если Telegram не доставил первый ответ.
       if (!allowed && policy.ownerId && ctx.message.text && ctx.hasCommand('start')) {
         const code = ctx.match.trim();
         const invited = code ? rememberInvite(policy.ownerId, id, code) : pendingInvite(policy.ownerId, id);
         if (invited) {
-          await ctx.reply('Открой Mini App и подтверди приглашение. Часовой пояс определится автоматически.', {
-            reply_markup: new InlineKeyboard().webApp('Открыть Mini App', policy.miniAppUrl),
-          });
+          await replyWithMenu(ctx, 'Открой Mini App и подтверди приглашение. Затем возвращайся к командам в чате.',
+            setupKeyboard(policy.miniAppUrl));
           return;
         }
         if (code) {
@@ -41,9 +42,7 @@ export async function accessMiddleware(ctx: BotContext, next: NextFunction, poli
       const intro = 'Открой Mini App один раз. Определю часовой пояс устройства, чтобы считать день по твоему времени.';
       const tip = ctx.message.text?.startsWith('/') ? 'Затем еду можно отправлять прямо в чат.'
         : 'Пока ничего не записал. После входа пришли сообщение ещё раз.';
-      await ctx.reply(intro + '\n\n' + tip, {
-        reply_markup: new InlineKeyboard().webApp('Открыть Mini App', policy.miniAppUrl),
-      });
+      await replyWithMenu(ctx, intro + '\n\n' + tip, setupKeyboard(policy.miniAppUrl));
     }
     return;
   }

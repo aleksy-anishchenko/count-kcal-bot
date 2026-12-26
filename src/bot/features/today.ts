@@ -7,7 +7,7 @@ import { getUserId, replyLong } from '../telegram-helpers.ts';
 
 export const todayFeature = new Composer<BotContext>();
 
-todayFeature.command('today', async (ctx) => {
+async function showToday(ctx: BotContext) {
   const day = dayKey(new Date(), ctx.timeZone);
   const food = getDayFood(getUserId(ctx), day);
 
@@ -23,4 +23,10 @@ todayFeature.command('today', async (ctx) => {
     '',
     `Итого: ${formatTotals(getDaySummary(getUserId(ctx), day))}`,
   ].join('\n'));
+}
+
+todayFeature.command('today', showToday);
+todayFeature.callbackQuery('nav:today', async ctx => {
+  await ctx.answerCallbackQuery();
+  await showToday(ctx);
 });
