@@ -4,7 +4,16 @@ export type Portion =
   | { kind: 'each'; count: number; each: Quantity }
   | { kind: 'servings'; count: number; unit: 'pack' | 'piece' | 'serving' };
 
-const clean = (s: string) => s.trim().toLowerCase().replaceAll('ё', 'е').replace(/\s+/g, ' ').replace(/\.$/, '');
+// В Unicode ½ и 1½ — одна вторая и полторы. Разбираем их до выделения чисел и слов.
+export function normalizeFractions(text: string): string {
+  return text.replace(/(?<![\d/¼½¾⅐-⅞]|\d[.,])(?:(\d+)\s*)?([¼½¾⅐-⅞])(?![\d/¼½¾⅐-⅞])/gu,
+    (_, whole: string | undefined, symbol: string) => {
+      const [n, d] = symbol.normalize('NFKC').split('⁄').map(Number);
+      return String(Number(whole ?? 0) + n / d);
+    });
+}
+
+const clean = (s: string) => normalizeFractions(s).trim().toLowerCase().replaceAll('ё', 'е').replace(/\s+/g, ' ').replace(/\.$/, '');
 const positive = (n: number) => Number.isFinite(n) && n > 0 && n <= Number.MAX_SAFE_INTEGER;
 const decimal = (n: string) => Number(n.replace(',', '.'));
 
@@ -41,6 +50,7 @@ function fraction(token: string): number {
 // Выражение разбирается целиком. При неизвестной порции вызывающий код попросит уточнение.
 export function parsePortion(text: string): Portion | null {
   const s = clean(text).replace(/^(?:я )?(?:съел[аи]?|выпил[аи]?|это|вес|было) /, '');
+  if (/[¼½¾⅐-⅞]/u.test(s)) return null; // конфликт чисел вроде «1/2½ г»
   const direct = parseMeasure(s);
   if (direct) return { kind: 'amount', amount: direct };
 
@@ -58,7 +68,7 @@ export function parsePortion(text: string): Portion | null {
   const rest = part[2].trim();
   const label = /^(упаков(?:к[аиу]|ок)|пач(?:к[аиу]|ек)|банк[аиу]|банок|бутылк[аиу]|бутылок|порци[яиюй]|шт\.?|штук[иа]?)(?: |$)/.exec(rest);
   // «2» без единицы и «2 125 г» неоднозначны.
-  if (/^\d/.test(part[1]) && !label && !part[1].includes('/')) return null;
+  if (/^\d/.test(part[1]) && !label && !part[1].includes('/') && !/[¼½¾⅐-⅞]/u.test(text)) return null;
   const explicit = rest.slice(label?.[0].length ?? 0).replace(/^от /, '');
   if (!explicit) {
     const word = label?.[1] ?? '';
@@ -69,10 +79,10 @@ export function parsePortion(text: string): Portion | null {
   return count <= 1 ? multiple(count, explicit) : null;
 }
 
-/** Одна порция задаётся отдельно. Упаковка и штука внутри неё могут весить по-разному. */
-export function portionAmount(portion: Portion, serving?: Quantity | null, piece?: Quantity): Quantity | null {
+/** Размер выбранной единицы (порции или пачки) и отдельной штуки внутри неё. */
+export function portionAmount(portion: Portion, size?: Quantity | null, piece?: Quantity): Quantity | null {
   if (portion.kind === 'amount') return portion.amount;
-  const base = portion.kind === 'each' ? portion.each : portion.unit === 'piece' ? piece : serving;
+  const base = portion.kind === 'each' ? portion.each : portion.unit === 'piece' ? piece : size;
   if (!base) return null;
   const value = base.value * portion.count;
   return positive(value) ? { value, unit: base.unit } : null;

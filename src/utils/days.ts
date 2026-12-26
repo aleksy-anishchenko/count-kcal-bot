@@ -1,13 +1,33 @@
 import { config } from '../config.ts';
 
-const dayKeyFormatter = new Intl.DateTimeFormat('en-US', {
-  timeZone: config.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+// Форматтеры неизменяемые. Храним по одному для каждой зоны, не трогаем TZ процесса.
+export function formatterByZone(locale: string, options: Intl.DateTimeFormatOptions) {
+  const cache = new Map<string, Intl.DateTimeFormat>();
+  return (timeZone = config.timeZone) => {
+    let formatter = cache.get(timeZone);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat(locale, { ...options, timeZone });
+      cache.set(timeZone, formatter);
+    }
+    return formatter;
+  };
+}
+
+const dayKeyFormatter = formatterByZone('en-US', {
+  year: 'numeric', month: '2-digit', day: '2-digit',
 });
 
 /** 'YYYY-MM-DD' в таймзоне пользователя, а не сервера. */
-export function dayKey(date: Date = new Date()): string {
-  const parts = Object.fromEntries(dayKeyFormatter.formatToParts(date).map((part) => [part.type, part.value]));
+export function dayKey(date: Date = new Date(), timeZone?: string): string {
+  const parts = Object.fromEntries(dayKeyFormatter(timeZone).formatToParts(date).map((part) => [part.type, part.value]));
   return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+export type DiaryDate = { day: string; timeZone: string };
+
+/** Оба значения фиксируются на момент отправки, в том числе для черновика. */
+export function diaryDate(sentAt: Date, timeZone = config.timeZone): DiaryDate {
+  return { day: dayKey(sentAt, timeZone), timeZone };
 }
 
 /**

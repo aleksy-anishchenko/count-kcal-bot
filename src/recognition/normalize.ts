@@ -6,7 +6,7 @@ import { toTrimmedString } from '../utils/text.ts';
 import type { FoodItem, NutritionSource, Recognition } from './types.ts';
 
 /** Бросает ошибку, если форма совсем не та. source и barcode от модели имеют смысл только с фото. */
-export function normalizeRecognition(raw: unknown, hasImage = false): Recognition {
+export function normalizeRecognition(raw: unknown, hasImage = false): Recognition & { incomplete?: true } {
   const unexpectedShape = () => new Error('DeepSeek вернул JSON неожиданной формы');
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw unexpectedShape();
   const response = raw as Record<string, unknown>;
@@ -48,5 +48,6 @@ export function normalizeRecognition(raw: unknown, hasImage = false): Recognitio
     : typeof response.barcode === 'number' ? String(response.barcode) : null;
   const barcode = hasImage && rawBarcode ? normalizeBarcode(rawBarcode) : null;
 
-  return { food, source, barcode };
+  // Отсутствие названия не позволяет объяснить, какую позицию мы пропустили.
+  return { food, source, barcode, ...(food.length < rawItems.length && { incomplete: true }) };
 }

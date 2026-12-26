@@ -9,6 +9,9 @@ export type AlbumFlavor = {
 };
 
 export type BotContext = Context & AlbumFlavor & {
+  miniAppUrl?: string;
+  /** Зона пользователя при поступлении сообщения, до ожидания очереди и распознавания. */
+  timeZone?: string;
   /** После фиксации в SQLite при сбое доставки нельзя предлагать выполнить команду повторно. */
   committed?: { kind: 'saved' | 'removed' | 'cleared'; day: string };
 };

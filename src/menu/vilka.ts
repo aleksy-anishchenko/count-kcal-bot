@@ -1,8 +1,9 @@
+import { channel } from 'node:diagnostics_channel';
 import { parse, type HTMLElement } from 'node-html-parser';
 import { parseMeasure } from '../nutrition/portion.ts';
 import { nutrientValue } from '../nutrition/values.ts';
 import { USER_AGENT } from '../products/sources/user-agent.ts';
-import { networkSignal } from '../utils/deadline.ts';
+import { currentDeadline, networkSignal } from '../utils/deadline.ts';
 import type { MenuCard, MenuIndex, MenuItem } from './types.ts';
 
 const SITE = 'https://vilka-lozhka.ru';
@@ -11,13 +12,37 @@ const PARALLEL = 2;
 
 // Один лимит и на обновление каталога, и на карточки разных пользователей.
 let busy = 0;
-const queue: (() => void)[] = [];
+const queues = { card: new Set<() => void>(), catalog: new Set<() => void>() };
+const timings = channel('menu.load');
 
-async function load(url: string): Promise<string> {
-  const signal = networkSignal(10_000);
-  if (busy === PARALLEL) await new Promise<void>(resolve => queue.push(resolve));
-  else busy++;
+function waitForSlot(kind: keyof typeof queues, signal?: AbortSignal): Promise<void> {
+  const queue = queues[kind];
+  return new Promise((resolve, reject) => {
+    function resume() {
+      queue.delete(resume);
+      signal?.removeEventListener('abort', cancel);
+      resolve();
+    }
+    function cancel() {
+      queue.delete(resume);
+      const reason: unknown = signal?.reason;
+      reject(reason instanceof Error ? reason : new DOMException('Запрос отменён', 'AbortError'));
+    }
+    queue.add(resume);
+    signal?.addEventListener('abort', cancel, { once: true });
+  });
+}
+
+async function load(url: string, kind: keyof typeof queues = 'catalog'): Promise<string> {
+  const queued = performance.now();
+  let started: number | undefined;
   try {
+    const deadline = currentDeadline();
+    deadline?.throwIfAborted();
+    if (busy === PARALLEL) await waitForSlot(kind, deadline);
+    else busy++;
+    started = performance.now();
+    const signal = networkSignal(10_000);
     signal.throwIfAborted();
     const response = await fetch(url, {
       headers: { Cookie: 'vl_city=barnaul', Accept: 'text/html', 'User-Agent': USER_AGENT },
@@ -30,9 +55,14 @@ async function load(url: string): Promise<string> {
     }
     return await response.text();
   } finally {
-    const next = queue.shift();
-    if (next) next();
-    else busy--;
+    const end = performance.now();
+    if (started !== undefined) {
+      // Свободное место в первую очередь получает пользователь, ожидающий обед.
+      const next = queues.card.values().next().value ?? queues.catalog.values().next().value;
+      if (next) next();
+      else busy--;
+    }
+    timings.publish({ kind, queueMs: (started ?? end) - queued, requestMs: started === undefined ? null : end - started });
   }
 }
 
@@ -165,5 +195,5 @@ export function parseCard(html: string, item: MenuItem): MenuCard {
 
 export async function fetchCard(item: MenuItem): Promise<MenuCard> {
   if (menuUrl(item.url, 'dish') !== item.url) throw new Error('Вилка Ложка: нужен полный адрес блюда');
-  return parseCard(await load(item.url), item);
+  return parseCard(await load(item.url, 'card'), item);
 }

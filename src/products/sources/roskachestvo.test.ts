@@ -118,3 +118,28 @@ test('не склеиваем основу одной строки карточ�
   const p = parseRoskachestvoCard('1', { response: { title: 'Сыр', product_info: rows } });
   assert.equal(p?.kcal100, null);
 });
+
+test('разные единицы массы и объёма приводятся к граммам и миллилитрам до сравнения', () => {
+  for (const text of [
+    'На 100 мл белки 2, жиры 1, углеводы 10. В 1 л 570 ккал',
+    'На 100 г белки 7, жиры 5, углеводы 12. В 0,5 кг 540 ккал',
+    'На 100 г белки 7, жиры 5, углеводы 12. В 0,1 л 54 ккал',
+    'На 100 мл белки 2, жиры 1, углеводы 10. На 2 литра 1140 ккал',
+  ]) assert.equal(parseNutritionText(text), null, text);
+  assert.equal(parseNutritionText('В 0,5 кг 540 ккал')?.kcal, 108);
+  assert.equal(parseNutritionText('На 100 мл белки 2, жиры 1, углеводы 10. В 0,1 л 57 ккал')?.kcal, 57);
+});
+
+test('БЖУ на 100 г и калории за пачку в одной строке не имеют общей основы', () => {
+  for (const info of [
+    'На 100 г белки 7, жиры 5, углеводы 12. В 1 упаковке 500 г 540 ккал',
+    'На 100 г белки 7, жиры 5, углеводы 12. В одной пачке 540 ккал',
+    'На 100 мл белки 7, жиры 5. В 1 бутылке 250 мл 140 ккал',
+    'На 100 г 108 ккал. В 1 упаковке 500 г белки 35, жиры 25',
+  ]) {
+    assert.equal(parseNutritionText(info), null, info);
+    const product = parseRoskachestvoCard('1', { response: { title: 'Хлопья', product_info: [{ info }] } });
+    assert.equal(product?.kcal100, null);
+    assert.equal(product?.protein100, null);
+  }
+});

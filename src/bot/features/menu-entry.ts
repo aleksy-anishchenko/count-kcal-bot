@@ -1,10 +1,11 @@
-import { Composer, InlineKeyboard } from 'grammy';
+import { Composer, GrammyError, InlineKeyboard } from 'grammy';
 import { createDraft, draftForMessage, readDraft, updateDraft, type Draft } from '../../db/drafts.ts';
 import { cancelDraft } from '../../db/entries.ts';
 import { readIndex } from '../../menu/cache.ts';
 import { matchMeal } from '../../menu/match.ts';
 import { chooseDish, fillKnownDishes, looksLikeMenu, mealFood, unanswered, type MenuMeal } from '../../menu/meal.ts';
 import { recognizeFood } from '../../recognition/recognize-food.ts';
+import { diaryDate } from '../../utils/days.ts';
 import { truncate } from '../../utils/text.ts';
 import type { BotContext } from '../context.ts';
 import { formatFoodList, formatMealTotals } from '../format.ts';
@@ -85,7 +86,8 @@ async function showDraft(ctx: BotContext, draft: Draft): Promise<void> {
     try {
       await ctx.editMessageText(text, { reply_markup: buttons, link_preview_options: { is_disabled: true } });
       return;
-    } catch {
+    } catch (error) {
+      if (error instanceof GrammyError && error.description.includes('message is not modified')) return;
       // Предыдущее сообщение могли удалить. Новые кнопки нужны в любом случае.
     }
   }
@@ -107,6 +109,7 @@ export async function handleMenuText(ctx: BotContext, text: string, input: Input
   const user = getUserId(ctx);
   const key = messageKey(ctx);
   const existing = draftForMessage(user, key);
+  if (existing === 'expired') return true;
   if (existing) {
     await showDraft(ctx, existing);
     return true;
@@ -134,7 +137,8 @@ export async function handleMenuText(ctx: BotContext, text: string, input: Input
     return true;
   }
   const meal: MenuMeal = {
-    text, sentAt: sentAt.toISOString(), from: index.from, to: index.to, stale, explicit, lines,
+    text, sentAt: sentAt.toISOString(), localDate: diaryDate(sentAt, ctx.timeZone),
+    from: index.from, to: index.to, stale, explicit, lines,
   };
   await fillKnownDishes(meal);
   if (explicit && !stale && meal.lines.every(line => line.food?.length && !line.issue)) {
@@ -147,8 +151,14 @@ export async function handleMenuText(ctx: BotContext, text: string, input: Input
 
 menuFeature.callbackQuery(/^vl:(\d+):(\d+):(\d|save|cancel|skip|estimate|home)$/, async ctx => {
   const user = getUserId(ctx);
-  const draft = readDraft(user, { id: Number(ctx.match[1]), revision: Number(ctx.match[2]) });
-  if (!draft) return ctx.answerCallbackQuery({ text: expired });
+  const draft = readDraft(user, { id: Number(ctx.match[1]) });
+  const revision = Number(ctx.match[2]);
+  if (!draft || revision < 1 || revision > draft.revision) return ctx.answerCallbackQuery({ text: expired });
+  if (revision < draft.revision) {
+    // Новые кнопки могли не дойти. Показываем сохранённый результат без повтора действия.
+    await ctx.answerCallbackQuery({ text: 'Этот вариант устарел. Показываю текущий обед.' });
+    return showDraft(ctx, draft);
+  }
   const { meal } = draft;
   const action = ctx.match[3];
   const next = unanswered(meal);

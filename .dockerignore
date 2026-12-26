@@ -1,5 +1,11 @@
 # .env передаётся через compose, а не зашивается в образ.
 node_modules
+web/node_modules
+web/dist*
+web/playwright-report
+web/test-results
+web/.env*
+web/.vite
 .env
 *.db
 *.db-wal

@@ -1,4 +1,4 @@
-import { Composer } from 'grammy';
+import { Composer, InlineKeyboard } from 'grammy';
 import type { BotContext } from '../context.ts';
 
 const HELP_TEXT = `Я считаю калории. Напиши, что съел:
@@ -21,4 +21,9 @@ const HELP_TEXT = `Я считаю калории. Напиши, что съел
 
 export const helpFeature = new Composer<BotContext>();
 
-helpFeature.command(['start', 'help'], (ctx) => ctx.reply(HELP_TEXT));
+helpFeature.command(['start', 'help'], (ctx) => {
+  if (!ctx.miniAppUrl) return ctx.reply(HELP_TEXT);
+  return ctx.reply(HELP_TEXT + '\n\nЕсли сменился часовой пояс, снова открой Mini App. Прошлые записи останутся на своих датах.', {
+    reply_markup: new InlineKeyboard().webApp('Открыть Mini App', ctx.miniAppUrl),
+  });
+});

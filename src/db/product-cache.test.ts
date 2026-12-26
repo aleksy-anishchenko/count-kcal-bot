@@ -14,6 +14,25 @@ test('кэш сохраняет единицу измерения и защищ�
   assert.deepEqual(getCachedProduct('3')?.product, drink);
 });
 
+test('запоздалый ответ не заменяет новую карточку, массу порции и время загрузки', () => {
+  const recent = { ...yogurt, barcode: '4', servingSize: '50 г', kcal100: 122 };
+  const fetchedAt = new Date('2026-10-22T12:00:01Z');
+  cacheProduct(recent, fetchedAt);
+  cacheProduct({ ...recent, servingSize: '25 г', kcal100: 55 }, new Date('2026-10-22T12:00:00Z'));
+  assert.deepEqual(getCachedProduct('4'), { product: recent, fetchedAt });
+});
+
+test('оценка относится к конкретной версии карточки, единицам и размеру порции', () => {
+  const product = { ...yogurt, barcode: '5', servingSize: '50 г', kcal100: null, basisUnit: 'g' as const };
+  const fetchedAt = new Date('2026-10-22T12:00:01Z');
+  cacheProduct(product, fetchedAt);
+  const estimate = { ...product, kcal100: 100, nutritionEstimated: true };
+  saveNutritionEstimate(estimate, new Date('2026-10-22T12:00:00Z'));
+  saveNutritionEstimate({ ...estimate, basisUnit: 'ml' }, fetchedAt);
+  saveNutritionEstimate({ ...estimate, servingSize: '25 г' }, fetchedAt);
+  assert.deepEqual(getCachedProduct('5'), { product, fetchedAt });
+});
+
 test('кэш товаров: нет → null, после cacheProduct есть, повтор обновляет', () => {
   const product: Product = {
     barcode: '4810268031793', name: 'Йогурт', quantity: '250 г', composition: null,

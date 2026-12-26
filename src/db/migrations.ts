@@ -128,4 +128,63 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX menu_drafts_expiry ON menu_drafts(expires_at);
   `,
+
+  // 10. У двух кнопок /clear общий номер. Вопрос хранит границы удаления до первого решения.
+  `
+  CREATE TABLE clear_requests (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    day        TEXT NOT NULL,
+    last_id    INTEGER NOT NULL
+  );
+
+  -- Проверка повторного сообщения за последние 30 минут не должна читать весь дневник.
+  CREATE INDEX entries_user_time ON entries(user_id, created_at);
+
+  -- Размер порции из Open Food Facts может отличаться от массы упаковки.
+  ALTER TABLE products ADD COLUMN serving_size TEXT;
+  -- Старый разбор Роскачества мог принять калории упаковки за данные на 100 г.
+  -- Сбрасываем только результат разбора в кэше. Записи дневника и оценки модели сохраняем.
+  UPDATE products SET kcal100 = NULL, protein100 = NULL, fat100 = NULL, carbs100 = NULL,
+    basis_unit = NULL, fetched_at = '1970-01-01T00:00:00.000Z'
+  WHERE origin = 'rskrf' AND nutrition_estimated = 0;
+  `,
+
+  // 11. Зону устройства обновляем на входе в Mini App. Прошлые дни не меняем.
+  `
+  ALTER TABLE entries ADD COLUMN time_zone TEXT;
+  CREATE TABLE user_profiles (
+    user_id   INTEGER PRIMARY KEY,
+    time_zone TEXT NOT NULL
+  );
+  CREATE TABLE app_invites (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_hash   TEXT NOT NULL UNIQUE,
+    owner_id    INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    used_by     INTEGER,
+    revoked_at  INTEGER
+  );
+  CREATE UNIQUE INDEX active_invite_per_user ON app_invites(owner_id, used_by)
+    WHERE used_by IS NOT NULL AND revoked_at IS NULL;
+  CREATE TABLE app_logins (
+    digest     TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  `,
+
+  // 12. /start связывает Telegram ID с приглашением до подтверждения в Mini App.
+  `
+  CREATE TABLE pending_app_invites (
+    user_id   INTEGER PRIMARY KEY,
+    invite_id INTEGER NOT NULL REFERENCES app_invites(id) ON DELETE CASCADE
+  );
+  CREATE INDEX pending_by_invite ON pending_app_invites(invite_id);
+  CREATE TRIGGER clear_pending_invite AFTER UPDATE OF used_by, revoked_at ON app_invites
+  WHEN NEW.used_by IS NOT NULL OR NEW.revoked_at IS NOT NULL
+  BEGIN
+    DELETE FROM pending_app_invites WHERE invite_id = NEW.id OR user_id = NEW.used_by;
+  END;
+  `,
 ];

@@ -1,4 +1,8 @@
 node_modules/
+web/dist/
+web/dist-demo/
+web/test-results/
+web/playwright-report/
 .env
 
 # База SQLite и её служебные файлы (WAL-режим создаёт -wal и -shm)

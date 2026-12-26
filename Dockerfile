@@ -1,3 +1,10 @@
+FROM node:24-alpine AS mini-app
+WORKDIR /app/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web ./
+RUN npm run build
+
 FROM node:24-alpine
 
 WORKDIR /app
@@ -8,6 +15,7 @@ RUN npm ci --omit=dev
 
 COPY src ./src
 COPY scripts ./scripts
+COPY --from=mini-app /app/web/dist ./web/dist
 
 # Пустой том при первом запуске возьмёт владельца этой папки — иначе node не смог бы писать в базу.
 RUN mkdir -p /app/data && chown node:node /app/data

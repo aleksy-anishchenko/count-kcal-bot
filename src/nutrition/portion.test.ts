@@ -1,9 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMeasure, parsePortion, portionAmount, type Quantity } from './portion.ts';
+import { normalizeFractions, parseMeasure, parsePortion, portionAmount, type Quantity } from './portion.ts';
 
 const grams = (value: number): Quantity => ({ value, unit: 'g' });
 const ml = (value: number): Quantity => ({ value, unit: 'ml' });
+
+test('типографские дроби в массе, количестве и смешанных числах', () => {
+  assert.equal(normalizeFractions('½ пюре, ¼ салата, 1½ филе'), '0.5 пюре, 0.25 салата, 1.5 филе');
+  assert.equal(normalizeFractions('1 ¾ порции'), '1.75 порции');
+  assert.deepEqual(parseMeasure('¼ кг'), grams(250));
+  assert.deepEqual(parseMeasure('1½ л'), ml(1500));
+  assert.deepEqual(parsePortion('½'), { kind: 'servings', unit: 'pack', count: 0.5 });
+  assert.deepEqual(parsePortion('1½ порции'), { kind: 'servings', unit: 'serving', count: 1.5 });
+  for (const text of ['½½ пачки', '1/2½ г', '½2 порции', '1,5½ кг']) assert.equal(parsePortion(text), null, text);
+});
 
 test('строгая масса и объём сохраняют единицы и дробные значения', () => {
   for (const [text, expected] of [

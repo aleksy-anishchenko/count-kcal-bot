@@ -9,7 +9,7 @@ import { getUserId } from '../telegram-helpers.ts';
 export const weekFeature = new Composer<BotContext>();
 
 weekFeature.command('week', async (ctx) => {
-  const today = dayKey();
+  const today = dayKey(new Date(), ctx.timeZone);
   const summaries = getDaySummaries(getUserId(ctx), lastDays(7, today));
 
   const lines = summaries.map((summary) =>

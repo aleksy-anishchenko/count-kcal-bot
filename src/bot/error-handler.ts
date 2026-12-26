@@ -1,11 +1,14 @@
 import type { BotError } from 'grammy';
-import { AiError, TruncatedResponseError } from '../recognition/recognize-food.ts';
+import { AiError, IncompleteResponseError, TruncatedResponseError } from '../recognition/recognize-food.ts';
 import type { BotContext } from './context.ts';
 import { formatDayLabel } from './format.ts';
 import { ImageSizeError } from './photo-files.ts';
 
 function errorMessage(error: unknown): string {
   if (error instanceof ImageSizeError) return error.message;
+  if (error instanceof IncompleteResponseError) {
+    return 'Не смог распознать часть блюд. Ничего не записал. Пришли блюда по отдельности или уточни названия.';
+  }
   if (error instanceof TruncatedResponseError) {
     return '😕 Слишком длинный список — не успел разобрать целиком. Раздели его на несколько сообщений.';
   }
@@ -27,12 +30,14 @@ export async function handleBotError({ ctx, error }: BotError<BotContext>): Prom
         removed: 'Запись уже удалена',
         cleared: 'Выбранные записи уже удалены',
       }[kind];
-      const label = formatDayLabel(day);
+      const label = formatDayLabel(day, ctx.timeZone);
       await ctx.reply(`${change} за ${label}. Повторять действие не нужно.` +
         (label === 'сегодня' ? ' Проверь /today.' : ''));
     } else if (ctx.callbackQuery?.data?.startsWith('vl:')) {
       // Индикатор кнопки погасили до долгого запроса. Повторный ответ на неё не дойдёт.
-      await ctx.reply(errorMessage(error) + ' Обед пока не записан.');
+      await ctx.reply(error instanceof IncompleteResponseError
+        ? 'Не смог распознать часть блюд. Обед пока не записан. Можно повторить оценку или отменить обед.'
+        : errorMessage(error) + ' Обед пока не записан.');
     } else if (ctx.callbackQuery) {
       await ctx.answerCallbackQuery({ text: '😕 Что-то пошло не так' });
     } else if (ctx.message) {

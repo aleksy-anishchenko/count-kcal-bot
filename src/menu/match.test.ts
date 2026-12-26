@@ -66,6 +66,11 @@ test('«и» внутри названия салата и между блюда
   const separate = matchMeal('салат с курицей и соус томатный', items);
   assert.deepEqual(separate.map(p => p.candidates), [[caesar, salad], [sauce]]);
   assert.equal(separate[0].confident, false);
+  for (const phrase of ['салат и соус', 'салат с курицей и соус', '2 салата и 3 соуса']) {
+    const parts = matchMeal(phrase, items);
+    assert.deepEqual(parts.map(p => p.fragment), phrase.split(' и '));
+    assert.deepEqual(parts[1].candidates, [sauce]);
+  }
 });
 
 test('синонимы и падежи, опечатка требует подтверждения', () => {
@@ -130,6 +135,66 @@ test('разные объёмы напитка и продажа на вес', (
   assert.equal(parts[1].quantity, null);
   assert.equal(matchMeal('сочные рёбра bbq', [ribs])[0].quantity, null);
   assert.deepEqual(matchMeal('250г сочные рёбра bbq', [ribs])[0].quantity, parsePortion('250 г'));
+});
+
+test('выбор по полному названию не смешивает маркировку и количество порций', () => {
+  const items = ['Сметана ферм 10г', 'Сметана ферм 30г', 'Картофель фри 100 гр',
+    'Американо', 'Американо 300 мл', 'Добрый кола без сахара 500 мл', 'Морс 160',
+    'Пиво Bud, бут. 0,44л', 'Наггетсы куриные 5шт.'].map(name => item(name));
+  for (const dish of items) {
+    for (const fragment of ['2 порции ' + dish.name, dish.name + ' две порции']) {
+      assert.deepEqual(matchMeal(fragment, items), [
+        { fragment, quantity: parsePortion('2 порции'), candidates: [dish], confident: true },
+      ], fragment);
+    }
+  }
+  assert.deepEqual(matchMeal('150 г Картофель фри 100 гр', items)[0].quantity, parsePortion('150 г'));
+  assert.equal(matchMeal('2 ложки Сметана ферм 10г', items)[0].quantity, null);
+});
+
+test('множитель у полного названия относится к порции выбранного размера', () => {
+  const fries = item('Картофель фри 100 гр');
+  const items = [item('Картофель фри 200 гр'), fries, mash];
+  for (const phrase of ['2 × Картофель фри 100 гр', 'Картофель фри 100 гр × 2',
+    '2 x Картофель фри 100 гр', 'Картофель фри 100 гр х 2', 'Картофель фри 100гр×2',
+    '2 по Картофель фри 100 гр']) {
+    const [part] = matchMeal(phrase, items);
+    assert.deepEqual(part.candidates, [fries], phrase);
+    assert.deepEqual(part.quantity, parsePortion('2 порции'), phrase);
+    assert.ok(part.confident, phrase);
+  }
+  assert.deepEqual(matchMeal('2 × 150 г пюре', items)[0].quantity, parsePortion('2 по 150 г'));
+  for (const phrase of ['2 × Картофель фри 100 гр × 3', '2 г × Картофель фри 100 гр',
+    'Картофель фри 100 гр × 2 кг', 'Картофель фри 100 гр ×', 'Картофель фри 100 гр × 0']) {
+    assert.equal(matchMeal(phrase, items)[0].quantity, null, phrase);
+  }
+});
+
+test('«кг» из названия не подставляется к числу даже в сокращённом названии', () => {
+  const duck = item('Утиная ножка запеченная, кг');
+  assert.equal(matchMeal('100 Утиная ножка запеченная кг', [duck])[0].quantity, null);
+  for (const name of [duck.name, 'Утиная ножка запечённая,кг', 'Утиная ножка, кг', 'Утиная ножка']) {
+    for (const prefix of ['', '100 ', '2 порции ', '1/2 ', '100 мл ']) {
+      const [part] = matchMeal(prefix + name, [duck]);
+      assert.equal(part.quantity, null, prefix + name);
+      assert.equal(part.confident, false);
+    }
+    for (const phrase of ['150 г ' + name, name + ' 0,15 кг', '150г ' + name]) {
+      assert.deepEqual(matchMeal(phrase, [duck])[0].quantity, parsePortion('150 г'), phrase);
+    }
+  }
+});
+
+test('доли до и после названия отличаются от пропущенного или непонятного количества', () => {
+  for (const [phrase, expected] of [['½ пюре', '0,5'], ['1½ пюре', '1,5'], ['пюре¼', '0,25'],
+    ['пюре, ¾', '0,75'], ['2¼ порции пюре', '2,25']]) {
+    const [part] = matchMeal(phrase, menu);
+    assert.deepEqual(part.quantity, parsePortion(expected + ' порции'), phrase);
+    assert.deepEqual(part.candidates, [mash]);
+  }
+  for (const phrase of ['½½ пюре', '1/ пюре', 'пюре ⅟', 'пюре 1/0', 'пюре ½ ¼']) {
+    assert.equal(matchMeal(phrase, menu)[0].quantity, null, phrase);
+  }
 });
 
 test('количество через запятую относится к последнему блюду, два веса не суммируются', () => {

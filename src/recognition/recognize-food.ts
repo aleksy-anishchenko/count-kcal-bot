@@ -22,6 +22,10 @@ export class TruncatedResponseError extends AiError {
   name = 'TruncatedResponseError';
 }
 
+export class IncompleteResponseError extends AiError {
+  name = 'IncompleteResponseError';
+}
+
 export async function recognizeFood(input: RecognitionInput): Promise<Recognition> {
   try {
     return await requestRecognition(input);
@@ -84,5 +88,7 @@ async function requestRecognition({ text, images = [] }: RecognitionInput): Prom
     throw new Error(`DeepSeek вернул не-JSON: ${jsonText.slice(0, 200)}`);
   }
 
-  return normalizeRecognition(raw, hasImages);
+  const result = normalizeRecognition(raw, hasImages);
+  if (result.incomplete) throw new IncompleteResponseError('Неполный список блюд');
+  return result;
 }

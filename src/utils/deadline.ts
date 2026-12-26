@@ -8,8 +8,13 @@ export function withDeadline<T>(signal: AbortSignal, task: () => Promise<T>): Pr
   return deadline.run(signal, task);
 }
 
+/** В очереди действует только общий срок, без таймера отдельного запроса. */
+export function currentDeadline(): AbortSignal | undefined {
+  return deadline.getStore();
+}
+
 export function networkSignal(maxMs: number): AbortSignal {
-  const limit = deadline.getStore();
+  const limit = currentDeadline();
   const local = AbortSignal.timeout(maxMs);
   return limit ? AbortSignal.any([limit, local]) : local;
 }

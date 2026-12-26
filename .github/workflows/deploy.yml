@@ -42,6 +42,13 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Check Mini App
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
   deploy:
     needs: check
     runs-on: ubuntu-latest
@@ -85,34 +92,36 @@ jobs:
           }
           JS
 
-      # Только то, что нужно для сборки образа. --delete чистит лишнее лишь внутри src/ и scripts/,
+      # Только то, что нужно для сборки образа. --delete чистит лишнее лишь внутри src/, scripts/ и web/,
       # поэтому .env, который лежит только на сервере, rsync не тронет.
       - name: Deploy files
         run: |
           rsync -az --delete \
             -e ssh \
-            Dockerfile compose.yaml .dockerignore package.json package-lock.json src scripts \
+            --exclude='web/node_modules/' --exclude='web/dist*/' --exclude='web/.env*' \
+            --exclude='web/test-results/' --exclude='web/playwright-report/' \
+            Dockerfile compose.yaml .dockerignore package.json package-lock.json src scripts web \
             "$SERVER:$APP_DIR/"
 
       # До успешной сборки и резервного копирования старый бот продолжает работать.
       - name: Build and back up SQLite
         run: |
           ssh "$SERVER" "cd $APP_DIR && bash -se" <<'REMOTE'
-            docker compose build bot
+            docker compose build bot </dev/null
             schema=$(docker compose exec -T bot node -e '
               const { DatabaseSync } = require("node:sqlite");
               const db = new DatabaseSync(process.env.DB_PATH, {readOnly: true});
               console.log(db.prepare("PRAGMA user_version").get().user_version);
               db.close();
-            ')
+            ' </dev/null)
             [[ "$schema" =~ ^[0-9]+$ ]]
             tmp="/tmp/predeploy-$$"
-            docker compose exec -T bot node scripts/backup-db.ts "$tmp"
+            docker compose exec -T bot node scripts/backup-db.ts "$tmp" </dev/null
             umask 077
             dst=/var/backups/count-kcal-bot
             mkdir -p "$dst"
             stage=$(mktemp -d "$dst/.before-deploy.XXXXXXXX")
-            docker compose cp "bot:$tmp/." "$stage/"
+            docker compose cp "bot:$tmp/." "$stage/" </dev/null
             test -s "$stage"/kcal-*.db
             chmod 600 "$stage"/kcal-*.db
             mv "$stage"/kcal-*.db "$dst/before-deploy-v$schema.db"
@@ -122,7 +131,7 @@ jobs:
       - name: Restart and verify bot
         run: |
           ssh "$SERVER" "cd $APP_DIR && bash -se" <<'REMOTE'
-            docker compose up -d --no-build bot
+            docker compose up -d --no-build bot </dev/null
             id=$(docker compose ps -q bot)
             test -n "$id"
             for attempt in {1..30}; do
@@ -139,7 +148,11 @@ jobs:
               if (db.prepare("PRAGMA user_version").get().user_version !== MIGRATIONS.length ||
                   db.prepare("PRAGMA quick_check").get().quick_check !== "ok") process.exit(1);
               db.close();
-            '
+              if (process.env.MINI_APP_URL) {
+                const page = await fetch("http://127.0.0.1:3080/", {signal: AbortSignal.timeout(5000)});
+                if (!page.ok || !page.headers.get("content-type")?.includes("text/html")) process.exit(1);
+              }
+            ' </dev/null
           REMOTE
 
       - name: Verify Telegram menu command

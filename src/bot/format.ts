@@ -1,8 +1,7 @@
-import { config } from '../config.ts';
 import type { DaySummary, EntryRow } from '../db/entries.ts';
 import type { Product } from '../products/product.ts';
 import type { FoodItem, NutritionSource } from '../recognition/types.ts';
-import { dayKey } from '../utils/days.ts';
+import { dayKey, formatterByZone } from '../utils/days.ts';
 import { truncate } from '../utils/text.ts';
 
 // Ключ дня — дата без времени, поэтому форматируем как UTC-полночь.
@@ -10,12 +9,13 @@ const dayFormatter = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', weekday
 
 export const formatDay = (day: string): string => dayFormatter.format(new Date(`${day}T00:00:00Z`));
 
-// А created_at — настоящий момент: показываем в таймзоне пользователя.
-const timeFormatter = new Intl.DateTimeFormat('ru-RU', { timeZone: config.timeZone, hour: '2-digit', minute: '2-digit' });
+// А created_at — настоящий момент. Для старых записей без time_zone сохраняем прежний TZ.
+const timeFormatter = formatterByZone('ru-RU', { hour: '2-digit', minute: '2-digit' });
 
-export const formatTime = (date: Date): string => timeFormatter.format(date);
+export const formatTime = (date: Date, timeZone?: string): string => timeFormatter(timeZone).format(date);
 
-export const formatDayLabel = (day: string): string => (day === dayKey() ? 'сегодня' : formatDay(day));
+export const formatDayLabel = (day: string, timeZone?: string): string =>
+  day === dayKey(new Date(), timeZone) ? 'сегодня' : formatDay(day);
 
 export const formatNumber = (value: number | null | undefined): string =>
   (value == null ? '?' : String(Math.round(value)));
@@ -57,6 +57,10 @@ export function formatFoodList(food: FoodItem[], { showCafe = true } = {}): stri
 
 /** Для текста — null. Для Роскачества — обязательно со ссылкой: условие их API. */
 export function formatSourceNote(source: NutritionSource, product: Product | null): string | null {
+  if (source === 'label') {
+    const link = product?.origin === 'rskrf' ? ` Товар в Роскачестве — ${product.link ?? 'https://rskrf.ru'}` : '';
+    return '📷 По этикетке.' + link;
+  }
   if (product) {
     const estimated = source === 'name';
     if (product.origin === 'rskrf') {
@@ -69,16 +73,15 @@ export function formatSourceNote(source: NutritionSource, product: Product | nul
       : '📦 Числа с упаковки по базе Open Food Facts.';
   }
   switch (source) {
-    case 'label': return '📷 По этикетке.';
     case 'estimate': return '📷 Оценка по фото, приблизительная. Подпись с граммовкой сделает её точнее.';
     default: return null;
   }
 }
 
 /** `summary` — сводка дня уже после удаления. */
-export function formatRemovedEntry(removed: EntryRow, summary: DaySummary): string {
-  const when = `${formatDay(removed.day)} ${formatTime(new Date(removed.createdAt))}`;
-  const dayLabel = formatDayLabel(removed.day);
+export function formatRemovedEntry(removed: EntryRow, summary: DaySummary, timeZone?: string): string {
+  const when = `${formatDay(removed.day)} ${formatTime(new Date(removed.createdAt), removed.timeZone ?? undefined)}`;
+  const dayLabel = formatDayLabel(removed.day, timeZone);
   return [
     // Без кавычек вокруг текста: в нём бывают свои «». Длинный текст без обрезки не ушёл бы в Telegram.
     `↩️ Удалил запись от ${when}:\n${truncate(removed.text, 300)}`,

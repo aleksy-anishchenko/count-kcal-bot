@@ -1,7 +1,8 @@
 import type { FoodItem } from '../recognition/types.ts';
-import { dayKey } from '../utils/days.ts';
+import { diaryDate, type DiaryDate } from '../utils/days.ts';
 import { db, transaction } from './connection.ts';
 import { consumeDraft, type DraftRef } from './drafts.ts';
+import { getUserTimeZone } from './profiles.ts';
 
 export type FoodRow = FoodItem & { id: number };
 
@@ -10,6 +11,8 @@ export type EntryRow = {
   day: string;
   /** Момент отправки сообщения, ISO-строка в UTC. */
   createdAt: string;
+  /** До схемы 11 часовой пояс был общим и отдельно не сохранялся. */
+  timeZone: string | null;
   text: string;
 };
 
@@ -25,7 +28,7 @@ export type DaySummary = {
   foodCount: number;
 };
 
-const ENTRY_COLUMNS = 'id, day, created_at AS createdAt, text';
+const ENTRY_COLUMNS = 'id, day, created_at AS createdAt, time_zone AS timeZone, text';
 
 const queries = {
   processed: db.prepare('SELECT 1 FROM processed_actions WHERE user_id = ? AND action_key = ?'),
@@ -33,7 +36,7 @@ const queries = {
     INSERT INTO processed_actions (user_id, action_key) VALUES (?, ?)
     ON CONFLICT (user_id, action_key) DO NOTHING
   `),
-  insertEntry: db.prepare('INSERT INTO entries (user_id, day, created_at, text) VALUES (?, ?, ?, ?)'),
+  insertEntry: db.prepare('INSERT INTO entries (user_id, day, created_at, time_zone, text) VALUES (?, ?, ?, ?, ?)'),
   insertFood: db.prepare(
     `INSERT INTO food (entry_id, name, amount, kcal, protein, fat, carbs, source_details)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -65,6 +68,8 @@ const queries = {
   `),
   deleteEntryOfUser: db.prepare(`DELETE FROM entries WHERE id = ? AND user_id = ? RETURNING ${ENTRY_COLUMNS}`),
   selectLastEntryIdOfDay: db.prepare('SELECT MAX(id) AS id FROM entries WHERE user_id = ? AND day = ?'),
+  openClear: db.prepare('INSERT INTO clear_requests (user_id, day, last_id) VALUES (?, ?, ?)'),
+  closeClear: db.prepare('DELETE FROM clear_requests WHERE user_id = ? AND id = ? RETURNING day, last_id AS lastId'),
   // `id <= ?` — записи, добавленные после вопроса «Удалить все записи?», не трогаем.
   deleteDayEntries: db.prepare('DELETE FROM entries WHERE user_id = ? AND day = ? AND id <= ?'),
 
@@ -101,14 +106,15 @@ export function registerLatePhotos(userId: number, memberKeys: string[]): boolea
 
 /** undefined — уже обработанное сообщение. Ключ и все блюда сохраняются одним действием. */
 export function addEntry(
-  userId: number, text: string, food: FoodItem[], sentAt: Date, key: string, memberKeys: string[] = [], draft?: DraftRef,
+  userId: number, text: string, food: FoodItem[], sentAt: Date, key: string,
+  { memberKeys = [], draft, localDate }: { memberKeys?: string[]; draft?: DraftRef; localDate?: DiaryDate } = {},
 ) {
-  const day = dayKey(sentAt);
+  const { day, timeZone } = localDate ?? diaryDate(sentAt, getUserTimeZone(userId));
   return applyOnce(userId, key, () => {
     if (draft) consumeDraft(userId, key, draft);
     if (food.length === 0) throw new Error('В записи нет блюд');
     for (const memberKey of memberKeys) queries.claimAction.run(userId, memberKey);
-    const { lastInsertRowid } = queries.insertEntry.run(userId, day, sentAt.toISOString(), text);
+    const { lastInsertRowid } = queries.insertEntry.run(userId, day, sentAt.toISOString(), timeZone, text);
     const id = Number(lastInsertRowid);
     for (const item of food) {
       if (item.kcal === null || !Number.isFinite(item.kcal) || item.kcal < 0) {
@@ -179,4 +185,26 @@ export function getLastEntryIdOfDay(userId: number, day: string): number | null 
 /** Удаляет записи дня с id ≤ upToId, возвращает их количество. */
 export function deleteDayEntries(userId: number, day: string, upToId: number): number {
   return Number(queries.deleteDayEntries.run(userId, day, upToId).changes);
+}
+
+/** Сводка и верхняя граница удаления относятся к одному состоянию дневника. */
+export function requestDayClear(userId: number, day: string, key: string) {
+  return applyOnce(userId, key, () => {
+    const lastId = getLastEntryIdOfDay(userId, day);
+    if (lastId === null) return null;
+    const summary = getDaySummary(userId, day);
+    if (!summary.foodCount) return null;
+    const { lastInsertRowid } = queries.openClear.run(userId, day, lastId);
+    return { id: Number(lastInsertRowid), summary };
+  });
+}
+
+/** Забираем вопрос один раз. При сбое удаления откатится и закрытие вопроса. */
+export function resolveDayClear(userId: number, id: number, confirm: boolean) {
+  return transaction(() => {
+    const request = queries.closeClear.get(userId, id) as { day: string; lastId: number } | undefined;
+    if (!request) return null;
+    const { day, lastId } = request;
+    return { day, removedCount: confirm ? deleteDayEntries(userId, day, lastId) : 0 };
+  });
 }

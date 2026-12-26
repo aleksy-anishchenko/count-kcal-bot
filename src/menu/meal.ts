@@ -1,8 +1,9 @@
 import { portionAmount, type Portion } from '../nutrition/portion.ts';
 import { scale } from '../nutrition/scale.ts';
 import type { FoodItem } from '../recognition/types.ts';
+import type { DiaryDate } from '../utils/days.ts';
 import { getCard } from './cache.ts';
-import type { MealPart } from './match.ts';
+import { labeledSize, type MealPart, soldByWeight } from './match.ts';
 import type { MenuCard, MenuItem } from './types.ts';
 
 export type MealLine = MealPart & {
@@ -14,6 +15,8 @@ export type MealLine = MealPart & {
 export type MenuMeal = {
   text: string;
   sentAt: string;
+  /** У черновиков, созданных до появления личных зон, этого поля нет. */
+  localDate?: DiaryDate;
   from: string;
   to: string;
   stale: boolean;
@@ -58,7 +61,10 @@ const decimal = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 export function calculateDish(card: MenuCard, quantity: Portion, meal: Pick<MenuMeal, 'from' | 'to' | 'stale'>): FoodItem | null {
   const { unit, portion } = card;
   // «кг» в названии — продажа на вес. 100 г в такой карточке не являются порцией.
-  const base = portion && !/,\s*кг\.?$/i.test(card.name) ? { value: portion, unit } : undefined;
+  const base = portion && !soldByWeight(card) ? { value: portion, unit } : undefined;
+  // Число порций безопасно умножать только при согласованной массе в карточке и заголовке.
+  const labelSize = quantity.kind === 'servings' && labeledSize(card.name);
+  if (labelSize && (labelSize.unit !== unit || labelSize.value !== portion)) return null;
   // В одной порции может быть несколько штук. Масса одной штуки в меню не указана.
   const amount = portionAmount(quantity, base);
   if (!amount || amount.unit !== unit || amount.value > 100_000) return null;
@@ -104,8 +110,10 @@ export async function chooseDish(meal: MenuMeal, line: MealLine, item: MenuItem)
 export async function fillKnownDishes(meal: MenuMeal): Promise<void> {
   await Promise.all(meal.lines.map(async line => {
     if (!line.quantity) {
+      line.issue = line.candidates.length && line.candidates.every(soldByWeight)
+        ? 'Укажи вес в граммах, например «150 г», в новом сообщении.'
+        : 'Уточни количество и единицы в новом сообщении.';
       line.candidates = [];
-      line.issue = 'Уточни количество и единицы в новом сообщении.';
     } else if (line.quantity.kind === 'servings' && line.quantity.unit === 'piece' && line.candidates.length) {
       line.candidates = [];
       line.quantity = null;

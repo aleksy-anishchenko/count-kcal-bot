@@ -3,9 +3,10 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { FoodItem } from '../recognition/types.ts';
 import { closeDb } from './connection.ts';
+import { saveUserTimeZone } from './profiles.ts';
 import {
   addEntry as save, deleteDayEntries, deleteEntryById, deleteLastEntry, findDuplicateEntry, getDayFood, isProcessed,
-  getDaySummaries, getDaySummary, getLastEntryIdOfDay, registerLatePhotos,
+  getDaySummaries, getDaySummary, getLastEntryIdOfDay, registerLatePhotos, requestDayClear, resolveDayClear,
 } from './entries.ts';
 
 after(() => closeDb());
@@ -30,6 +31,18 @@ test('addEntry + getDayFood + getDaySummary', () => {
   const summary = getDaySummary(userId, day);
   assert.equal(summary.kcal, 350);
   assert.equal(summary.foodCount, 2);
+});
+
+test('дата и часовой пояс записи сохраняются при последующих изменениях профиля', () => {
+  const sentAt = new Date('2026-12-26T17:30:00Z');
+  saveUserTimeZone(17, 'Asia/Barnaul');
+  const first = addEntry(17, 'чай', [item('чай', 0)], sentAt);
+  saveUserTimeZone(17, 'Europe/Moscow');
+  const second = addEntry(17, 'банан', [item('банан', 90)], sentAt);
+  assert.equal(first.day, '2026-12-27');
+  assert.equal(second.day, '2026-12-26');
+  assert.equal(deleteEntryById(17, first.id)?.timeZone, 'Asia/Barnaul');
+  assert.equal(deleteEntryById(17, second.id)?.timeZone, 'Europe/Moscow');
 });
 
 test('getDaySummary: известна лишь часть значений жиров', () => {
@@ -92,6 +105,24 @@ test('getLastEntryIdOfDay без записей — null', () => {
   assert.equal(getLastEntryIdOfDay(7, '2026-10-20'), null);
 });
 
+test('/clear: вопрос относится к владельцу, исходному дню и записям до команды', () => {
+  const date = new Date('2026-10-20T08:00:00Z');
+  const { day: yesterday } = addEntry(15, 'чай', [item('чай', 5)], new Date('2026-10-19T08:00:00Z'));
+  addEntry(16, 'кофе', [item('кофе', 20)], date);
+  const { day } = addEntry(15, 'обед', [item('обед', 200)], date);
+  const question = requestDayClear(15, day, 'command');
+  assert.ok(question);
+  assert.equal(question.summary.kcal, 200);
+  addEntry(15, 'ужин', [item('ужин', 400)], date);
+  assert.equal(requestDayClear(15, day, 'command'), undefined);
+  assert.equal(resolveDayClear(16, question.id, true), null);
+  assert.equal(resolveDayClear(16, question.id, false), null);
+  assert.deepEqual(resolveDayClear(15, question.id, true), { day, removedCount: 1 });
+  assert.equal(getDaySummary(15, yesterday).kcal, 5);
+  assert.equal(getDaySummary(15, day).kcal, 400);
+  assert.equal(getDaySummary(16, day).kcal, 20);
+});
+
 test('findDuplicateEntry: тот же текст в окне, вне окна и другой текст', () => {
   const userId = 8;
   const until = new Date('2026-10-20T10:15:00Z');
@@ -131,7 +162,7 @@ test('повтор /undo из пустого дневника не удаляе�
 
 test('запоздавший снимок отличается от повторной доставки альбома', () => {
   const date = new Date('2026-10-20T08:00:00Z');
-  assert.ok(save(14, 'альбом', [item('суп', 160)], date, 'a', ['p1', 'p2']));
+  assert.ok(save(14, 'альбом', [item('суп', 160)], date, 'a', { memberKeys: ['p1', 'p2'] }));
   assert.equal(registerLatePhotos(14, ['p1', 'p2']), false);
   assert.equal(registerLatePhotos(14, ['p2', 'p3', 'p4']), true);
   assert.equal(registerLatePhotos(14, ['p3', 'p4']), false);

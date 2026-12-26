@@ -14,21 +14,24 @@ function loadWasm(): void {
   isWasmLoaded = true;
 }
 
-export async function readBarcode(bytes: Uint8Array): Promise<string | null> {
+/** Несколько разных кодов возвращаем вместе, чтобы не выбрать товар по положению в кадре. */
+export async function readBarcode(bytes: Uint8Array): Promise<string | string[] | null> {
   loadWasm();
-  let code: string | undefined;
   try {
     const found = await readBarcodes(bytes, {
       formats: ['EAN-13', 'EAN-8', 'UPC-A'],
-      maxNumberOfSymbols: 1,
       tryHarder: true, // наклон, блики, сжатие Telegram
     });
-    code = found.find((result) => result.isValid)?.text;
+    const codes = new Set<string>();
+    for (const result of found) {
+      const code = result.isValid && normalizeBarcode(result.text);
+      if (code) codes.add(code);
+    }
+    return codes.size > 1 ? [...codes] : codes.values().next().value ?? null;
   } catch (err) {
     console.warn('Декодер штрихкодов не смог прочитать картинку:', err);
     return null;
   }
-  return code ? normalizeBarcode(code) : null;
 }
 
 /** Вид, как в Open Food Facts: только цифры, UPC-A дополнен нулём до EAN-13. Невалидный → null. */

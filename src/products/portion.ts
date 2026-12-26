@@ -1,4 +1,4 @@
-import { parsePortion, portionAmount, type Quantity } from '../nutrition/portion.ts';
+import { parseMeasure, parsePortion, portionAmount, type Quantity } from '../nutrition/portion.ts';
 import { scale } from '../nutrition/scale.ts';
 import type { Recognition } from '../recognition/types.ts';
 import type { Product, ProductWithNutrition } from './product.ts';
@@ -26,9 +26,10 @@ export function productPortion(product: Product, caption?: string | null): Produ
   const pack = packageSize(product);
   const text = caption?.trim();
   const portion = text ? parsePortion(text) : null;
-  // В наборе «4 × 125 г» порция может означать как одну штуку, так и несколько.
-  if (pack?.piece && portion?.kind === 'servings' && portion.unit === 'serving') return null;
-  const quantity = portion ? portionAmount(portion, pack?.whole, pack?.piece) : text ? null : pack?.whole;
+  // Производитель может указать «4 × 125 г», а одной порцией считать 50 г.
+  const size = portion?.kind === 'servings' && portion.unit === 'serving'
+    ? parseMeasure(product.servingSize) : pack?.whole;
+  const quantity = portion ? portionAmount(portion, size, pack?.piece) : text ? null : pack?.whole;
   if (!quantity) return null;
 
   // Не смешиваем известные единицы. Если база напитка не указана, явно отмечаем приближение.

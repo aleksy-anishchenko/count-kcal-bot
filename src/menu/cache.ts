@@ -45,7 +45,9 @@ export async function refreshIndex(load = fetchIndex): Promise<void> {
 
   indexRequest = load().then(index => {
     const today = barnaulDate.format(Date.now());
-    if (cached && active(cached.index, today) && !active(index, today)) {
+    // Пока шла загрузка, могла смениться неделя или появиться более свежая копия.
+    const previous = readIndex()?.index;
+    if (previous && (index.from < previous.from || (active(previous, today) && !active(index, today)))) {
       throw new Error('Вилка-Ложка вернула меню за другую неделю');
     }
     storeIndex(index);

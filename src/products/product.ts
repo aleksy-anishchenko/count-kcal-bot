@@ -5,6 +5,7 @@ export type Product = {
   barcode: string;
   name: string;
   quantity: string | null;    // как в базе: «250 г», «400 g e»
+  servingSize?: string;       // указанная производителем порция, например «50 г» из пачки «500 г»
   composition: string | null;
   /** Единица для значений на 100 г или 100 мл, если источник указал её явно. */
   basisUnit?: 'g' | 'ml';

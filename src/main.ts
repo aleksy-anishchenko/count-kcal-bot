@@ -1,7 +1,10 @@
 // Первым: патч консоли должен встать раньше, чем остальные импорты что-нибудь напечатают.
 import './hide-token-in-logs.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { access } from 'node:fs/promises';
 import { run } from '@grammyjs/runner';
+import { createMiniAppServer } from './http/app.ts';
 import { COMMAND_MENU } from './bot/command-menu.ts';
 import { createBot } from './bot/create-bot.ts';
 import { config } from './config.ts';
@@ -14,13 +17,22 @@ import { withDeadline } from './utils/deadline.ts';
 // Оставляем 10 с для ответа пользователю после остановки сетевых запросов распознавания.
 const SHUTDOWN_TIMEOUT_MS = 70_000;
 
-if (config.allowedUserIds.length === 0) {
+if (!config.miniAppUrl && config.allowedUserIds.length === 0) {
   console.warn('⚠️ ALLOWED_USER_IDS пуст — ботом может пользоваться кто угодно и тратить баланс DeepSeek.');
 }
 
 const shutdown = new AbortController();
 const bot = createBot(config.botToken, shutdown.signal);
 await bot.init();
+const app = config.miniAppUrl ? createMiniAppServer({
+  botToken: config.botToken, botUsername: bot.botInfo.username, policy: config,
+  hasMainApp: bot.botInfo.has_main_web_app === true,
+  dist: fileURLToPath(new URL('../web/dist/', import.meta.url)),
+}) : null;
+if (app) {
+  await access(new URL('../web/dist/index.html', import.meta.url));
+  await app.listen({ port: 3080, host: '0.0.0.0' });
+}
 await bot.api.setMyCommands(COMMAND_MENU)
   .catch((err) => console.error('Не удалось обновить меню команд:', err));
 
@@ -42,10 +54,12 @@ const runner = run(bot);
 console.log(`Бот запущен как @${bot.botInfo.username}, TZ=${config.timeZone}`);
 
 let stoppingAt: number | undefined;
+let closingApp: Promise<void> | undefined;
 const beginShutdown = () => {
   if (stoppingAt !== undefined) return;
   clearInterval(syncTimer);
   stopSync.abort();
+  closingApp = app?.close();
   stoppingAt = Date.now();
   setTimeout(() => shutdown.abort(), SHUTDOWN_TIMEOUT_MS - 10_000).unref();
 };
@@ -72,6 +86,7 @@ const deadline = (stoppingAt ?? Date.now()) + SHUTDOWN_TIMEOUT_MS;
 while (runner.size() > 0 && Date.now() < deadline) {
   await sleep(100);
 }
+await closingApp;
 closeDb();
 
 // Зависший запрос держал бы процесс живым — выходим явно.

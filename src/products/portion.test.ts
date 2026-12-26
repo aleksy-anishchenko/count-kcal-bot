@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateProduct, productPortion, recognitionFromProduct } from './portion.ts';
+import { parseOpenFoodFactsProduct } from './sources/open-food-facts.ts';
 import { yogurt } from './test-fixtures.ts';
 
 test('масса из подписи, точная энергия и БЖУ для хранения', () => {
@@ -33,6 +34,27 @@ test('несколько штук в упаковке — различаем в�
   assert.equal(productPortion(pack, '2 упаковки')?.quantity.value, 1000);
   assert.equal(productPortion(pack, 'четверть пачки')?.quantity.value, 125);
   assert.equal(productPortion(yogurt, '2 шт'), null);
+});
+
+test('порция хлопьев из Open Food Facts не равна пачке или штуке внутри набора', () => {
+  const cereal = parseOpenFoodFactsProduct(yogurt.barcode, { status: 1, product: {
+    product_name: 'Хлопья', quantity: '500 г', serving_size: '50 г',
+    nutrition_data_per: '100g', nutriments: { 'energy-kcal_100g': 350 },
+  } });
+  assert.ok(cereal);
+  assert.equal(productPortion(cereal, '2 порции')?.quantity.value, 100);
+  assert.equal(productPortion(cereal, '2 упаковки')?.quantity.value, 1000);
+  assert.equal(productPortion(cereal, '½ пачки')?.quantity.value, 250);
+  assert.equal(productPortion(cereal, '1½ порции')?.quantity.value, 75);
+  assert.equal(productPortion(cereal, '2 штуки'), null);
+  const pack = { ...cereal, quantity: '4 × 125 г' };
+  assert.equal(productPortion(pack, '2 порции')?.quantity.value, 100);
+  assert.equal(productPortion(pack, '2 штуки')?.quantity.value, 250);
+  assert.equal(productPortion(pack, '2 упаковки')?.quantity.value, 1000);
+  assert.equal(productPortion({ ...cereal, quantity: null }, '2 порции')?.quantity.value, 100);
+  for (const servingSize of [undefined, 'ложка', '50 мл', '45—50 г']) {
+    assert.equal(productPortion({ ...cereal, servingSize }, '2 порции'), null);
+  }
 });
 
 test('без веса или при неясной подписи не подставляем стандартные 100 г или всю пачку', () => {

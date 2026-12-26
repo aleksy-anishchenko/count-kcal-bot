@@ -5,6 +5,9 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    # Только для локального HTTPS-прокси. Без MINI_APP_URL процесс не слушает порт.
+    ports:
+      - "127.0.0.1:${MINI_APP_PORT:-3080}:3080"
     environment:
       # Перекрывает DB_PATH из .env: база на томе переживает пересборку образа.
       DB_PATH: /app/data/kcal.db

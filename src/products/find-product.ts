@@ -19,29 +19,35 @@ export async function findProduct(barcode: string, now: Date = new Date()): Prom
   const cached = getCachedProduct(barcode);
   if (cached && now.getTime() - cached.fetchedAt.getTime() < CACHE_TTL_MS) return cached.product;
 
-  const fresh = await lookupDatabases(barcode);
-  if (fresh) {
-    cacheProduct(fresh, now);
-    return fresh;
+  const { product, unavailable } = await lookupDatabases(barcode);
+  // Пока ждали ответ, другой запрос мог уже обновить карточку.
+  const current = getCachedProduct(barcode);
+  if (current && current.fetchedAt >= now) return current.product;
+  if (!product) return current?.product ?? null;
+  // Пустая карточка при сбое другого источника временна. Не отодвигаем повтор на 90 дней.
+  if (unavailable && !hasNutrition(product)) {
+    return current && hasNutrition(current.product) ? current.product : product;
   }
-  // Базы не ответили — устаревшие данные лучше, чем никаких. Срок не продлеваем.
-  return cached?.product ?? null;
+  cacheProduct(product, now);
+  return product;
 }
 
 // Товар с калориями важнее «только названия», поэтому на названии не останавливаемся.
-async function lookupDatabases(barcode: string): Promise<Product | null> {
+async function lookupDatabases(barcode: string) {
+  let unavailable = false;
   let productWithoutNutrition: Product | null = null;
   for (const database of PRODUCT_DATABASES) {
     let product: Product | null;
     try {
       product = await database.lookup(barcode);
     } catch (err) {
+      unavailable = true;
       console.warn(`${database.name} недоступен:`, err instanceof Error ? err.name : 'ошибка запроса');
       continue;
     }
     if (!product) continue;
-    if (hasNutrition(product)) return product;
+    if (hasNutrition(product)) return { product, unavailable };
     productWithoutNutrition ??= product;
   }
-  return productWithoutNutrition;
+  return { product: productWithoutNutrition, unavailable };
 }

@@ -8,7 +8,7 @@ import { USER_AGENT } from './user-agent.ts';
 
 const API_URL = 'https://world.openfoodfacts.org/api/v2/product/';
 const PAGE_URL = 'https://world.openfoodfacts.org/product/';
-const FIELDS = 'product_name_ru,product_name,brands,quantity,ingredients_text_ru,ingredients_text,nutriments,nutrition_data_per';
+const FIELDS = 'product_name_ru,product_name,brands,quantity,serving_size,ingredients_text_ru,ingredients_text,nutriments,nutrition_data_per';
 
 /** null — товара нет или нет даже названия. Без калорий товар полезен: их оценит нейросеть. */
 export function parseOpenFoodFactsProduct(barcode: string, data: unknown): Product | null {
@@ -28,11 +28,13 @@ export function parseOpenFoodFactsProduct(barcode: string, data: unknown): Produ
   // Объём упаковки сам по себе не доказывает, что числа в таблице даны на 100 мл.
   const basis = toTrimmedString(product.nutrition_data_per)?.toLowerCase().replace(/\s/g, '');
   const basisUnit = basis === '100ml' ? 'ml' : basis === '100g' ? 'g' : undefined;
+  const servingSize = toTrimmedString(product.serving_size);
 
   return {
     barcode,
     name,
     quantity: toTrimmedString(product.quantity),
+    ...(servingSize && { servingSize }),
     composition: toTrimmedString(product.ingredients_text_ru) ?? toTrimmedString(product.ingredients_text),
     ...(basisUnit && { basisUnit }),
     kcal100,

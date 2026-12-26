@@ -8,7 +8,7 @@ import { getUserId, replyLong } from '../telegram-helpers.ts';
 export const todayFeature = new Composer<BotContext>();
 
 todayFeature.command('today', async (ctx) => {
-  const day = dayKey();
+  const day = dayKey(new Date(), ctx.timeZone);
   const food = getDayFood(getUserId(ctx), day);
 
   if (food.length === 0) {

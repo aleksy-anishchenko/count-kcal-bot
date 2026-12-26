@@ -14,7 +14,7 @@ undoFeature.command('undo', async (ctx) => {
     return;
   }
   ctx.committed = { kind: 'removed', day: removed.day };
-  await ctx.reply(formatRemovedEntry(removed, getDaySummary(getUserId(ctx), removed.day)));
+  await ctx.reply(formatRemovedEntry(removed, getDaySummary(getUserId(ctx), removed.day), ctx.timeZone));
 });
 
 // В отличие от /undo, кнопка удаляет именно свою запись: повторное нажатие ничего лишнего не сотрёт.
@@ -28,6 +28,6 @@ undoFeature.callbackQuery(/^undo:(\d+)$/, async (ctx) => {
   await ctx.answerCallbackQuery();
   // Сначала отчёт: если сообщение с кнопкой уже удалено, убрать кнопку не выйдет,
   // а узнать об удалении нужно.
-  await ctx.reply(formatRemovedEntry(removed, getDaySummary(getUserId(ctx), removed.day)));
+  await ctx.reply(formatRemovedEntry(removed, getDaySummary(getUserId(ctx), removed.day), ctx.timeZone));
   await removeKeyboard(ctx);
 });

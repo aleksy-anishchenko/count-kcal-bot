@@ -53,6 +53,18 @@ test('обновление через сутки сохраняет старый
   assert.deepEqual(readIndex(), { index, stale: false });
 });
 
+test('после смены недели более старый ответ не заменяет меню и не меняет дату загрузки', async () => {
+  const saved = Date.now();
+  storeIndex(index, saved);
+  mock.timers.tick(DAY_MS);
+  const older = { ...index, from: '2026-12-14', to: '2026-12-20' };
+  await assert.rejects(refreshIndex(async () => older), /другую неделю/);
+  assert.deepEqual(readIndex(), { index, stale: true });
+  assert.equal(db.prepare("SELECT fetched_at FROM menu_cache WHERE cache_key = 'index'").get()?.fetched_at, saved);
+  await refreshIndex(async () => nextIndex);
+  assert.deepEqual(readIndex(), { index: nextIndex, stale: false });
+});
+
 test('две карточки с одним названием различаются по URL, одновременные запросы одной карточки объединяются', async t => {
   const other = { ...card, url: 'https://vilka-lozhka.ru/catalog/detail/chai-2/', portion: null };
   storeCard(other);

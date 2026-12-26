@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { withDeadline } from '../utils/deadline.ts';
 import { fetchCard, fetchIndex, parseCard, parseCatalog, parseSection } from './vilka.ts';
 
@@ -143,4 +145,55 @@ test('карточки соблюдают общий срок обработки
   assert.equal(request.mock.callCount(), 0);
   await Promise.all([fetchCard(item), fetchCard(item), fetchCard(item)]);
   assert.equal(max, 2);
+});
+
+test('11 карточек по 4 секунды укладываются в минуту, ожидание не тратит 10 секунд загрузки', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  t.mock.method(performance, 'now', () => Date.now());
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    const timer = new AbortController();
+    setTimeout(() => timer.abort(), ms);
+    return timer.signal;
+  });
+  const timings: unknown[] = [];
+  const record = (data: unknown) => { timings.push(data); };
+  const events = channel('menu.load');
+  events.subscribe(record);
+  t.after(() => { events.unsubscribe(record); });
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    await new Promise(resolve => setTimeout(resolve, 4000));
+    init.signal?.throwIfAborted();
+    return response(card);
+  });
+  const batch = withDeadline(AbortSignal.timeout(60_000), () =>
+    Promise.allSettled(Array.from({ length: 11 }, () => fetchCard(item))));
+  for (let i = 0; i < 6; i++) {
+    t.mock.timers.tick(4000);
+    await setImmediate();
+  }
+  assert.equal((await batch).filter(result => result.status === 'fulfilled').length, 11);
+  assert.deepEqual(timings.at(-1), { kind: 'card', queueMs: 20_000, requestMs: 4000 });
+});
+
+test('истёкший запрос покидает очередь, а карточка обеда опережает ожидающий каталог', async t => {
+  const gate = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    await gate.promise;
+    if (url === item.url) return response(card);
+    if (url === site + '/catalog/') return response(catalog);
+    return response(section.replace(hot, url.slice(site.length)));
+  });
+  const busy = [fetchCard(item), fetchCard(item)];
+  const background = fetchIndex();
+  const stop = new AbortController();
+  const cancelled = withDeadline(stop.signal, () => fetchCard(item));
+  const lunch = fetchCard(item);
+  stop.abort();
+  await assert.rejects(Promise.race([cancelled, setImmediate()]), { name: 'AbortError' });
+  assert.deepEqual(calls, [item.url, item.url]);
+  gate.resolve();
+  await Promise.all([...busy, background, lunch]);
+  assert.deepEqual(calls, [item.url, item.url, item.url, site + '/catalog/', site + hot, site + salads]);
 });

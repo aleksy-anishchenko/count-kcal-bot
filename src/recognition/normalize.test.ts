@@ -56,8 +56,9 @@ test('barcode: только с фото и только с верной конт
   assert.equal(normalizeRecognition({ food: [] }, true).barcode, null);
 });
 
-test('элементы без названия и мусор пропускаются', () => {
-  const { food } = normalizeRecognition({ food: [{ kcal: 100 }, null, 'мусор', { name: '   ' }, { name: 'ок' }] });
+test('элементы без названия и мусор помечают ответ как неполный', () => {
+  const { food, incomplete } = normalizeRecognition({ food: [{ kcal: 100 }, null, 'мусор', { name: '   ' }, { name: 'ок' }] });
+  assert.equal(incomplete, true);
   assert.deepEqual(food.map((f) => f.name), ['ок']);
 });
 

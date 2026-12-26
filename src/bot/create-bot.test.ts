@@ -239,6 +239,18 @@ test('кнопка «Отменить»: удаляет свою запись и
   assert.deepEqual(callbackAnswers(await telegram.pressButton(bananaUndo)), ['Эта запись уже удалена.']);
 });
 
+test('если у блюда в ответе нет названия, просим уточнить весь обед без частичной записи', async () => {
+  const partial = aiReply({ food: [{ name: 'Овсянка', kcal: 160 }, { name: '', kcal: 100 }] });
+  aiAnswers.push(partial, partial);
+  const text = await telegram.sendText('Дома, овсянка 200 г и сыр 40 г');
+  const photo = await telegram.sendPhoto('dish');
+  for (const reply of [text, photo]) {
+    assert.match(sentText(reply), /часть блюд.*Ничего не записал/i);
+    assert.doesNotMatch(sentText(reply), /✅ Записал/);
+  }
+  assert.deepEqual(todayNames(), []);
+});
+
 test('часть продуктов не оценена: записываем остальные, неоценённые называем', async () => {
   aiAnswers.push(aiReply({ food: [
     { name: 'кофе', amount: '1 чашка', kcal: 60, protein: 3, fat: 3, carbs: 5 },
@@ -367,18 +379,59 @@ test('разные штрихкоды в альбоме — спрашиваем
   assert.deepEqual(todayNames(), []);
 });
 
-test('/clear: вопрос, «Отмена», «Да, удалить», повторное нажатие', async () => {
+test('/clear: после отмены запоздалое подтверждение не удаляет еду даже после перезапуска', async () => {
   aiAnswers.push(banana);
   await telegram.sendText('банан');
   const calls = await telegram.sendText('/clear');
   assert.match(sentText(calls), /Удалить все записи за .*\?\nЭто \d+ продукт(а|ов)? на \d+ ккал\./);
-  assert.deepEqual(editedTexts(await telegram.pressButton('clear:cancel')), ['Ок, ничего не удалял.']);
+  const [yes, cancel] = buttonData(calls);
+  assert.deepEqual(editedTexts(await telegram.pressButton(cancel)), ['Ок, ничего не удалял.']);
+  const restarted = connectFakeTelegram(createBot('test-token'));
+  const late = await restarted.pressButton(yes);
   assert.deepEqual(todayNames(), ['банан']);
-  const [confirm] = buttonData(await telegram.sendText('/clear'));
-  assert.match(confirm, /^clear:\d{4}-\d{2}-\d{2}:\d+$/);
-  assert.match(editedTexts(await telegram.pressButton(confirm))[0], /🗑 Удалил записи за/);
-  assert.match(editedTexts(await telegram.pressButton(confirm))[0], /удалять уже нечего/);
+  assert.deepEqual(editedTexts(late), []);
+  assert.match(callbackAnswers(late)[0], /закрыт|устарел/);
+});
+
+test('/clear: новый вопрос независим, подтверждение закрывает обе кнопки', async () => {
+  aiAnswers.push(banana);
+  await telegram.sendText('банан');
+  const [old, cancelOld] = buttonData(await telegram.sendText('/clear'));
+  await telegram.pressButton(cancelOld);
+  const [yes, cancel] = buttonData(await telegram.sendText('/clear'));
+  assert.notEqual(yes, old);
+  const restarted = connectFakeTelegram(createBot('test-token'));
+  assert.match(editedTexts(await restarted.pressButton(yes))[0], /🗑 Удалил записи за/);
+  for (const action of [cancel, yes]) {
+    const late = await telegram.pressButton(action);
+    assert.deepEqual(editedTexts(late), []);
+    assert.match(callbackAnswers(late)[0], /закрыт|устарел/);
+  }
+  assert.deepEqual(todayNames(), []);
   assert.match(sentText(await telegram.sendText('/undo')), /Удалять нечего/);
+});
+
+test('/clear: старую кнопку без номера вопроса использовать нельзя', async () => {
+  aiAnswers.push(banana);
+  await telegram.sendText('банан');
+  const result = await telegram.pressButton('clear:' + dayKey() + ':999999');
+  assert.deepEqual(todayNames(), ['банан']);
+  assert.match(callbackAnswers(result)[0], /устарел/);
+});
+
+test('/clear: при ошибке удаления вопрос остаётся открытым', async () => {
+  aiAnswers.push(banana);
+  await telegram.sendText('банан');
+  const [yes] = buttonData(await telegram.sendText('/clear'));
+  db.exec("CREATE TRIGGER reject_clear BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'test'); END");
+  try {
+    await telegram.pressButton(yes);
+    assert.deepEqual(todayNames(), ['банан']);
+  } finally {
+    db.exec('DROP TRIGGER reject_clear');
+  }
+  await telegram.pressButton(yes);
+  assert.deepEqual(todayNames(), []);
 });
 
 test('сбой редактирования после /clear: результат сообщаем отдельно, новые записи сохранены', async () => {

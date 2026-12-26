@@ -2,7 +2,10 @@
 
 import { Bot } from 'grammy';
 import { sequentialize } from '@grammyjs/runner';
+import { hasAccess, type AccessPolicy } from '../access.ts';
+import { config } from '../config.ts';
 import { registerLatePhotos, isProcessed } from '../db/entries.ts';
+import { markBeforeSetup } from '../db/profiles.ts';
 import { withDeadline } from '../utils/deadline.ts';
 import { accessMiddleware } from './access.ts';
 import { collectAlbums } from './album.ts';
@@ -19,10 +22,10 @@ import { undoFeature } from './features/undo.ts';
 import { unhandledFeature } from './features/unhandled.ts';
 import { weekFeature } from './features/week.ts';
 
-export function createBot(token: string, shutdown?: AbortSignal): Bot<BotContext> {
+export function createBot(token: string, shutdown?: AbortSignal, policy: AccessPolicy = config): Bot<BotContext> {
   const bot = new Bot<BotContext>(token);
 
-  bot.use(accessMiddleware);
+  bot.use((ctx, next) => accessMiddleware(ctx, next, policy));
   bot.use(collectAlbums());
 
   // Runner обрабатывает апдейты параллельно, но сообщения одного человека — строго по очереди:
@@ -30,6 +33,12 @@ export function createBot(token: string, shutdown?: AbortSignal): Bot<BotContext
   bot.use(sequentialize((ctx) => ctx.from?.id.toString()));
   bot.use(async (ctx, next) => {
     if (ctx.albumReady) ctx.album = await ctx.albumReady;
+    // Владелец мог отозвать приглашение, пока сообщение ждало очереди или остальных фото.
+    if (policy.miniAppUrl && !hasAccess(getUserId(ctx), policy)) {
+      if (ctx.message) markBeforeSetup(getUserId(ctx), messageKey(ctx));
+      if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: '⛔ Доступ закрыт' });
+      return;
+    }
     if (ctx.message && isProcessed(getUserId(ctx), messageKey(ctx))) {
       if (ctx.album && registerLatePhotos(getUserId(ctx), albumMemberKeys(ctx))) {
         await ctx.reply('Часть фото пришла позже и не вошла в запись. Проверь /today и пришли пропущенные блюда отдельно.');

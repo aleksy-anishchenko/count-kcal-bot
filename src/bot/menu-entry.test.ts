@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, mock, test } from 'node:test';
 import { closeDb, db } from '../db/connection.ts';
-import { readDraft } from '../db/drafts.ts';
+import { clearExpiredDrafts, readDraft } from '../db/drafts.ts';
 import { getDayFood, getDaySummary } from '../db/entries.ts';
 import { readIndex, storeCard, storeIndex } from '../menu/cache.ts';
 import { installStarterMenu } from '../menu/starter.ts';
@@ -101,6 +101,9 @@ test('минтай, птитим и салат с кунжутовым соус�
   assert.match(sentText(review), /Салат с курицей и кунжутным соусом — 135 г — 122 ккал/);
   assert.match(sentText(review), /668 ккал · Б 57 \/ Ж 18 \/ У 78/);
   assert.deepEqual(today(), []);
+  const save = button(review, 'save');
+  await tg.pressButton(save);
+  await tg.pressButton(save);
   await tg.pressButton(button(review, 'save'));
   assert.deepEqual(today().map(f => [f.name, f.kcal]), [
     ['Филе минтая «Нежное»', 153], [pasta.name, 393.75], [salad.name, 121.5],
@@ -216,6 +219,54 @@ test('при отказе Telegram изменить вопрос новые кн
   await tg.pressButton(save);
   assert.equal(today().length, 3);
 });
+
+test('если обновить и отправить кнопки не удалось, старая кнопка возвращает текущий обед', async () => {
+  const pick = button(await tg.sendText('минтай'), '0');
+  tg.failNext('editMessageText', 'message to edit not found');
+  tg.failNext('sendMessage', 'timeout');
+  await tg.pressButton(pick);
+  assert.deepEqual(today(), []);
+  const restarted = connectFakeTelegram(createBot('test'));
+  const review = await restarted.pressButton(pick);
+  const save = button(review, 'save');
+  assert.deepEqual(today(), []);
+  await restarted.pressButton(save);
+  await restarted.pressButton(save);
+  assert.deepEqual(today().map(f => f.name), ['Филе минтая «Нежное»']);
+  assert.deepEqual(requests, []);
+});
+
+test('устаревшая кнопка не повторяет оценку и не отменяет более новую версию обеда', async () => {
+  const question = await tg.sendText(lunch);
+  const estimate = button(question, 'estimate');
+  const save = button(await tg.pressButton(estimate), 'save');
+  assert.equal(button(await tg.pressButton(estimate), 'save'), save);
+  assert.equal(button(await tg.pressButton(button(question, 'cancel')), 'save'), save);
+  assert.deepEqual(requests, ['соус чесночный']);
+  assert.deepEqual(today(), []);
+  await tg.pressButton(save);
+  assert.equal(today().length, 4);
+});
+
+for (const cleanup of [false, true]) {
+  test('повтор после истечения черновика не записывает обед ' + (cleanup ? 'после очистки' : 'до очистки'), async () => {
+    const index = readIndex()!.index;
+    const day = dayKey();
+    storeIndex(index, 0);
+    const save = button(await tg.sendText('/vl пюре 100 г'), 'save');
+    assert.deepEqual(today(), []);
+    mock.timers.tick(31 * 60_000);
+    if (cleanup) clearExpiredDrafts();
+    storeIndex(index);
+    await tg.redeliver();
+    await tg.pressButton(save);
+    assert.deepEqual(getDayFood(1, day), []);
+    assert.deepEqual(today(), []);
+    assert.deepEqual(requests, []);
+    await tg.sendText('/vl пюре 100 г');
+    assert.deepEqual(getDayFood(1, day).map(f => f.kcal), [280]);
+  });
+}
 
 test('сбой загрузки карточки не превращает выбранное блюдо в оценку нейросети', async () => {
   db.exec("DELETE FROM menu_cache WHERE cache_key <> 'index'");

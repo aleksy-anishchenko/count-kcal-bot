@@ -148,6 +148,31 @@ test('декодер не прочитал, а модель разглядела
   assert.deepEqual(lookups, [yogurt.barcode]);
 });
 
+test('этикетка для тех же 125 г важнее новой или сохранённой оценки по названию', async () => {
+  for (const product of [productWithoutNutrition, estimated(productWithoutNutrition)]) {
+    const label: Recognition = {
+      food: [{ name: product.name, amount: '125 г', kcal: 100, protein: 5, fat: 4, carbs: 11 }],
+      barcode: product.barcode, source: 'label',
+    };
+    const { steps, estimates } = fakeSteps({ products: { [product.barcode]: product }, aiAnswers: [label] });
+    const result = await recognizePhoto(photo('125 г'), steps);
+    assert.deepEqual(result, { status: 'recognized', recognition: label, product });
+    assert.deepEqual(estimates, []);
+  }
+});
+
+test('этикетка с другой массой или единицей без точной карточки требует уточнения', async () => {
+  const product = productWithoutNutrition;
+  for (const amount of ['100 г', '125 мл', null]) {
+    const { steps, estimates } = fakeSteps({
+      products: { [product.barcode]: product },
+      aiAnswers: [{ source: 'label', barcode: product.barcode, food: [{ ...food(100)[0], amount }] }],
+    });
+    assert.deepEqual(await recognizePhoto(photo('125 г'), steps), { status: 'portion-unclear', product });
+    assert.deepEqual(estimates, []);
+  }
+});
+
 test('модель прочитала другой штрихкод, чем декодер: ищем и его', async () => {
   const { steps, lookups } = fakeSteps({
     barcodes: ['4607003723705'],
