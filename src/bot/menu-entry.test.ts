@@ -82,6 +82,32 @@ test('обед из сообщения, пропуск соуса, повтор 
   assert.deepEqual(requests, []);
 });
 
+test('минтай, птитим и салат с кунжутовым соусом сохраняются тремя позициями по меню', async () => {
+  const index = readIndex()!.index;
+  const pasta = {
+    name: 'Макароны «Птитим»', category: 'Гарниры',
+    url: 'https://vilka-lozhka.ru/catalog/detail/makarony-ptitim-20355-36614/',
+  };
+  const salad = {
+    name: 'Салат с курицей и кунжутным соусом', category: 'Салаты',
+    url: 'https://vilka-lozhka.ru/catalog/detail/salat-s-kuritsey-i-kunzhutnym-sousom-6079-35983/',
+  };
+  storeIndex({ ...index, items: [...index.items, pasta, salad] });
+  storeCard({ ...pasta, portion: 150, unit: 'g', kcal: 262.5, protein: 6.9, fat: 7.3, carbs: 41.5 });
+  storeCard({ ...salad, portion: 135, unit: 'g', kcal: 90, protein: 6.5, fat: 3.5, carbs: 8 });
+
+  const review = await tg.sendText('2 филе минтая нежное, макароны птитим, салат с курицей и кунжутовым соусом');
+  assert.doesNotMatch(sentText(review), /❔|Что делать с/);
+  assert.match(sentText(review), /Салат с курицей и кунжутным соусом — 135 г — 122 ккал/);
+  assert.match(sentText(review), /668 ккал · Б 57 \/ Ж 18 \/ У 78/);
+  assert.deepEqual(today(), []);
+  await tg.pressButton(button(review, 'save'));
+  assert.deepEqual(today().map(f => [f.name, f.kcal]), [
+    ['Филе минтая «Нежное»', 153], [pasta.name, 393.75], [salad.name, 121.5],
+  ]);
+  assert.deepEqual(requests, []);
+});
+
 test('оценка уходит в модель только за соусом. Черновик переживает смену экземпляра бота и полночь', async () => {
   const oldDay = dayKey();
   const question = await tg.sendText(lunch);

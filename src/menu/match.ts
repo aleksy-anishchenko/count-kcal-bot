@@ -52,6 +52,7 @@ function canonical(word: string) {
   if (/^(?:т[ао]лчен+[а-я]+|пюрешк[аиу])$/.test(word)) return 'пюре';
   if (/^кури(?:н[а-я]*|ц[а-я]+)$/.test(word)) return 'курица';
   if (/^чесно(?:к|ком|чный|чного)$/.test(word)) return 'чеснок';
+  if (/^кунжут(?:н|ов)(?:ый|ого|ому|ым|ом)$/.test(word)) return 'кунжутный';
   if (word === 'копчения') return 'копч';
   if (/^минта[йяю]$/.test(word)) return 'минтай';
   if (/^цезар[ьяю]$/.test(word)) return 'цезарь';

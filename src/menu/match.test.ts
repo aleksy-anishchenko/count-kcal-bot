@@ -54,6 +54,20 @@ test('союз в названии, переносы, десятичные за�
   assert.deepEqual(matchMeal('  ,\n', menu), []);
 });
 
+test('«и» внутри названия салата и между блюдами одного заказа', () => {
+  const salad = item('Салат с курицей и кунжутным соусом', 'Салаты');
+  const items = [...menu, salad];
+  for (const adjective of ['кунжутным', 'кунжутовым']) {
+    const fragment = `2 салата с курицей и ${adjective} соусом`;
+    const parts = matchMeal(`пюре и ${fragment} и соус томатный`, items);
+    assert.deepEqual(parts.map(p => p.candidates), [[mash], [salad], [sauce]]);
+    assert.deepEqual(parts[1], { fragment, quantity: parsePortion('2 порции'), candidates: [salad], confident: true });
+  }
+  const separate = matchMeal('салат с курицей и соус томатный', items);
+  assert.deepEqual(separate.map(p => p.candidates), [[caesar, salad], [sauce]]);
+  assert.equal(separate[0].confident, false);
+});
+
 test('синонимы и падежи, опечатка требует подтверждения', () => {
   for (const [phrase, candidate] of [
     ['картофель толчёный', mash], ['толченка', mash], ['пюрешка', mash],
