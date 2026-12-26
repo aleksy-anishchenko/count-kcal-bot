@@ -27,7 +27,7 @@ after(() => closeDb());
 
 function client(t: TestContext, ownerId = owner) {
   const server = createMiniAppServer({
-    botToken, botUsername: 'count_kcal_bot', policy: { ...policy, ownerId }, hasMainApp: false,
+    botToken, botUsername: 'KcalDiaryBot', policy: { ...policy, ownerId }, hasMainApp: false,
   });
   t.after(() => server.close());
   function login(id: number, startParam?: string) {
@@ -56,7 +56,7 @@ test('без Main Mini App ссылка открывает чат, право н
   const { url } = created.json<{ url: string }>();
   const code = new URL(url).searchParams.get('start');
   assert.ok(code);
-  assert.equal(url, 'https://t.me/count_kcal_bot?start=' + code);
+  assert.equal(url, 'https://t.me/KcalDiaryBot?start=' + code);
   const command = '/start ' + code;
   assert.deepEqual(await tg.sendText(command, { ...guest, chatType: 'group' }), []);
   assert.equal((await login(guest.userId)).statusCode, 403);

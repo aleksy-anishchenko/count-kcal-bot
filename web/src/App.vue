@@ -51,7 +51,7 @@ onUnmounted(() => {
   <div class="shell">
     <header class="brand flex items-center">
       <div class="logo"><Flame :size="23" :stroke-width="2.35" /></div>
-      <span class="brand-text">Ккал</span>
+      <span class="brand-text">Дневник калорий</span>
       <RouterLink class="demo" to="/settings" aria-label="Настройки демонстрации"><FlaskConical :size="13" /> Демо</RouterLink>
       <RouterLink to="/settings" class="phone-profile ml-auto" aria-label="Профиль">
         <Avatar :index="me?.avatar ?? 8" />

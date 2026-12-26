@@ -239,6 +239,7 @@ svg { flex-shrink: 0; }
 .van-dialog { font-family: var(--van-base-font); }
 .van-dialog .van-button { border-radius: 0; }
 @media (max-width: 365px) {
+  .shell .brand-text { font-size: max(16px, 5vw); }
   .filters { gap: 5px; }
   .filters button { padding: 0 9px; font-size: 12px; gap: 5px; }
   .banner { padding: 16px; }
@@ -276,6 +277,7 @@ svg { flex-shrink: 0; }
     padding-block: calc(44px + var(--top)) calc(54px + var(--bottom));
   }
   .brand { margin: 0 12px 38px; }
+  .shell .brand-text { font-size: 18px; line-height: 1.15; }
   .phone-profile { display: none; }
   .navigation { display: flex; flex-direction: column; padding: 0; background: transparent; position: static; border: 0; box-shadow: none; gap: 6px; }
   .nav-link { flex-direction: row; font-size: 15px; justify-content: flex-start; gap: 13px; padding: 0 15px; min-height: 50px; border-radius: 14px; }

@@ -65,8 +65,8 @@ function openChat() {
 <template>
   <main class="entry-page">
     <header class="brand flex items-center">
-      <span class="logo"><Flame :size="23" /></span><span class="brand-text">Ккал</span>
-      <span class="ml-auto">Дневник питания</span>
+      <span class="logo"><Flame :size="23" /></span>
+      <span class="brand-text">Дневник калорий</span>
     </header>
     <section v-if="error" class="empty" role="alert">
       <LockKeyhole :size="32" />
@@ -79,9 +79,9 @@ function openChat() {
     <template v-else>
       <section class="panel welcome">
         <Plane />
-        <h1>{{ login.status === 'ready' ? 'Доступ открыт' : 'Вас пригласили в «Ккал»' }}</h1>
+        <h1>{{ login.status === 'ready' ? 'Доступ открыт' : 'Вас пригласили вести дневник' }}</h1>
         <p v-if="login.status === 'ready'" class="note">Напишите боту, что съели, или отправьте фото. Если открываете чат впервые, нажмите «Старт».</p>
-        <p v-else class="note">Ведите дневник питания в чате. Бот посчитает калории, белки, жиры и углеводы.</p>
+        <p v-else class="note">Напишите в чат, что съели, или отправьте фото блюда. Бот посчитает калории, белки, жиры и углеводы.</p>
         <div class="time-row"><Clock3 :size="18" />{{ city(zone) }} · {{ time }}</div>
         <small>Местное время устройства</small>
         <VanButton v-if="login.status === 'invited'" class="primary" round block :loading="busy" @click="connect">
@@ -102,7 +102,6 @@ function openChat() {
   margin: auto;
   padding: calc(20px + var(--top)) var(--pad) calc(24px + var(--bottom));
 }
-.brand > span:last-child { color: var(--muted); font-size: 13px; }
 .time-row { display: flex; align-items: center; gap: 7px; color: var(--accent); font-weight: 780; margin-bottom: 4px; }
 .welcome .note { max-width: 330px; }
 .welcome .van-button { margin-top: 22px; }

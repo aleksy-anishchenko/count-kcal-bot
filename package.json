@@ -2,7 +2,7 @@
   "name": "count-kcal-bot",
   "version": "0.2.0",
   "private": true,
-  "description": "Telegram-бот «Подсчёт калорий» (@count_kcal_bot): считает калории и БЖУ по сообщению (grammY + node:sqlite + DeepSeek)",
+  "description": "Telegram-бот «Дневник калорий» (@KcalDiaryBot) считает калории и БЖУ по сообщению (grammY + node:sqlite + DeepSeek)",
   "type": "module",
   "engines": {
     "node": ">=24"

@@ -36,7 +36,7 @@ test('у допущенного участника автоматически с
   await expect(page.getByText(/^Москва ·/)).toBeVisible()
   await expect(button(page, 'Создать ссылку')).toHaveCount(0)
   await button(page, 'Перейти в чат').click()
-  await expect(page.locator('body')).toHaveAttribute('data-chat', 'https://t.me/count_kcal_bot')
+  await expect(page.locator('body')).toHaveAttribute('data-chat', 'https://t.me/KcalDiaryBot')
   await expect(page.locator('body')).toHaveAttribute('data-closed', 'yes')
 })
 
@@ -44,12 +44,15 @@ test('приглашение открывает Mini App, после приня�
   await launch(page, signed(101))
   await button(page, 'Создать ссылку').click()
   const address = new URL(await page.getByLabel('Ссылка на приглашение').inputValue())
-  expect(address.pathname).toBe('/count_kcal_bot')
+  expect(address.pathname).toBe('/KcalDiaryBot')
   const code = address.searchParams.get('startapp')!
   expect(code).toMatch(/^join_/)
   const guest = await browser.newPage({ baseURL: page.url(), timezoneId: 'Asia/Barnaul', viewport: { width: 320, height: 640 } })
   try {
     await launch(guest, signed(203, code))
+    await expect(guest).toHaveTitle('Дневник калорий')
+    await expect(guest.locator('header')).toHaveText('Дневник калорий')
+    await expect(heading(guest, 'Вас пригласили вести дневник')).toBeVisible()
     await expect(guest.getByText(/^Барнаул ·/)).toBeVisible()
     await button(guest, 'Принять приглашение').click()
     await expect(heading(guest, 'Доступ открыт')).toBeVisible()

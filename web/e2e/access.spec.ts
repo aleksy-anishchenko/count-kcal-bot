@@ -56,6 +56,7 @@ test.describe('Часовой пояс устройства', () => {
     const address = await createLink(page)
     expect(address).toMatch(/#\/join\/[a-f0-9-]+$/)
     await page.getByText('Открыть как гость').click()
+    await expect(heading(page, 'Вас пригласили вести дневник')).toBeVisible()
     await expect(nav(page, 'Люди')).toHaveCount(0)
     await button(page, 'Принять приглашение').click()
     await expect(heading(page, 'Доступ открыт')).toBeVisible()
@@ -184,6 +185,10 @@ for (const width of [320, 390, 430, 1200]) {
   test('светлая и тёмная тема, поиск с уменьшением высоты окна на ' + width, async ({ page }) => {
     await page.setViewportSize({ width, height: 770 })
     await page.goto(url)
+    await expect(page).toHaveTitle('Дневник калорий')
+    const header = page.getByRole('banner')
+    await expect(header.getByText('Дневник калорий', { exact: true })).toBeVisible()
+    expect(await header.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
     await expect(button(page, 'Все 8')).toBeVisible()
     const fits = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
     await fits()

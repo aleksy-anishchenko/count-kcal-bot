@@ -15,6 +15,7 @@ env:
   # Публичный ключ сервера. При смене IP проверяем, что это та же машина.
   SERVER_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIGex7bRI7Vo4ynk0ICeYimOAgwhGXIucCswg5VWhtF
   APP_DIR: /opt/count-kcal-bot
+  BOT_USERNAME: KcalDiaryBot
 
 jobs:
   check:
@@ -80,12 +81,12 @@ jobs:
       # getMe только проверяет имя работающего бота, не забирая его обновления.
       - name: Verify Telegram bot identity
         run: |
-          ssh "$SERVER" "cd $APP_DIR && docker compose exec -T bot node --input-type=module" <<'JS'
+          ssh "$SERVER" "cd $APP_DIR && docker compose exec -T bot node --input-type=module - '$BOT_USERNAME'" <<'JS'
           import { Bot } from 'grammy';
           try {
             const api = new Bot(process.env.BOT_TOKEN).api;
             const me = await api.getMe(AbortSignal.timeout(15000));
-            if (me.username !== 'count_kcal_bot') process.exit(1);
+            if (me.username !== process.argv[2]) process.exit(1);
           } catch {
             console.error('Не удалось проверить имя бота через Telegram');
             process.exit(1);
@@ -130,7 +131,7 @@ jobs:
 
       - name: Restart and verify bot
         run: |
-          ssh "$SERVER" "cd $APP_DIR && bash -se" <<'REMOTE'
+          ssh "$SERVER" "cd $APP_DIR && bash -se -- '$BOT_USERNAME'" <<'REMOTE'
             docker compose up -d --no-build bot </dev/null
             id=$(docker compose ps -q bot)
             test -n "$id"
@@ -138,7 +139,7 @@ jobs:
               if docker logs --tail 100 "$id" 2>&1 | grep -q 'Бот запущен как @'; then break; fi
               sleep 2
             done
-            docker logs --tail 100 "$id" 2>&1 | grep -F 'Бот запущен как @count_kcal_bot,'
+            docker logs --tail 100 "$id" 2>&1 | grep -F "Бот запущен как @$1,"
             sleep 5
             test "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$id")" = 'true 0'
             docker compose exec -T bot node --input-type=module -e '
