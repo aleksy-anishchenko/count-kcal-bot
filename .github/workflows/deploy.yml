@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SERVER: root@62.132.3.56
+  SERVER: root@109.66.245.122
   # Публичный ключ сервера. При смене IP проверяем, что это та же машина.
   SERVER_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIGex7bRI7Vo4ynk0ICeYimOAgwhGXIucCswg5VWhtF
   APP_DIR: /opt/count-kcal-bot
