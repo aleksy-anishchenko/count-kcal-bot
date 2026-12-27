@@ -66,7 +66,7 @@ function openChat() {
 <template>
   <DiaryHome v-if="login?.status === 'ready' && !error" :access="login" @chat="openChat" @denied="error = $event" />
   <main v-else class="entry-page">
-    <header class="brand flex items-center">
+    <header v-if="!host?.initData" class="brand flex items-center">
       <img class="logo" :src="logo" alt="" />
       <span class="brand-text">Дневник калорий</span>
     </header>

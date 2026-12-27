@@ -16,10 +16,18 @@ function signed(id: number, startParam?: string) {
 }
 
 async function launch(page: Page, initData: string) {
+  const user = JSON.parse(new URLSearchParams(initData).get('user') ?? 'null')
   await page.route('https://telegram.org/js/**', route => route.fulfill({
     contentType: 'application/javascript',
-    body: `window.Telegram = { WebApp: {
-      initData: ${JSON.stringify(initData)}, ready() {},
+    body: initData ? `window.Telegram = { WebApp: {
+      initData: ${JSON.stringify(initData)}, initDataUnsafe: { user: ${JSON.stringify(user)} },
+      colorScheme: 'light', ready() {},
+      isVersionAtLeast() { return true },
+      setHeaderColor(color) { document.documentElement.dataset.header = color },
+      setBackgroundColor(color) { document.documentElement.dataset.background = color },
+      setBottomBarColor(color) { document.documentElement.dataset.bottom = color },
+      onEvent(name, fn) { window.addEventListener(name, fn) },
+      offEvent(name, fn) { window.removeEventListener(name, fn) },
       BackButton: {
         show() {}, hide() {},
         onClick(fn) { window.addEventListener('telegram-back', fn) },
@@ -27,12 +35,22 @@ async function launch(page: Page, initData: string) {
       },
       openTelegramLink(url) { document.body.dataset.chat = url },
       close() { document.body.dataset.closed = 'yes' }
-    }}`,
+    }}
+    window.addEventListener('themeChanged', event => {
+      window.Telegram.WebApp.colorScheme = event.detail
+    })` : '',
   }))
   await page.goto('/')
 }
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const heading = (page: Page, name: string) => page.getByRole('heading', { name, exact: true })
+const themeOption = (page: Page, name: string) => page.getByRole('radiogroup', { name: 'Тема оформления' })
+  .getByRole('radio', { name, exact: true })
+const activate = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('activated')))
+
+async function telegramTheme(page: Page, scheme: 'light' | 'dark') {
+  await page.evaluate(detail => window.dispatchEvent(new CustomEvent('themeChanged', { detail })), scheme)
+}
 
 async function checkWidth(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()!.width)
@@ -60,16 +78,26 @@ async function checkReadOnlyGoals(page: Page) {
   await expect(page.locator('.day-card').getByRole('button')).toHaveCount(0)
 }
 
+async function checkTelegramLayout(page: Page) {
+  await expect(page.locator('.diary-brand')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Обновить дневник|Перейти в чат/ })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: /Перейти в чат/ })).toHaveCount(0)
+}
+
 async function checkMemberAccess(page: Page, city: string) {
   await expect(page.locator('h1')).toHaveText('Сегодня')
   await expect(page.getByRole('navigation').getByRole('button')).toHaveText(['Дневник', 'Статистика', 'Профиль'])
   await expect(page.getByText('Пока нет записей')).toBeVisible()
+  await checkTelegramLayout(page)
   await checkReadOnlyGoals(page)
   await expect(page.getByText(/Овсянка|Кефир|Борщ/)).toHaveCount(0)
   await expect(page.getByText(/старт|\/start/i)).toHaveCount(0)
   await checkWidth(page)
+  await openTab(page, 'Статистика')
+  await checkTelegramLayout(page)
   await openTab(page, 'Профиль')
   await expect(page.getByText(city)).toBeVisible()
+  await checkTelegramLayout(page)
   await expect(button(page, 'Дневные цели')).toBeVisible()
   await expect(button(page, 'Создать ссылку')).toHaveCount(0)
   await expect(heading(page, 'Пригласить друга')).toHaveCount(0)
@@ -89,6 +117,74 @@ test('у допущенного участника автоматически с
   expect(response.ok()).toBe(true)
   expect(await response.text()).not.toMatch(/Овсянка|Кефир|Борщ/)
   await checkMemberAccess(page, 'Москва')
+})
+
+test('при возврате в Telegram дневник обновляется, после сбоя можно повторить', async ({ page }) => {
+  await launch(page, signed(102))
+  await expect(page.getByText('Пока нет записей')).toBeVisible()
+  await page.route('**/api/diary', route => route.fulfill({ status: 503, json: { error: 'server' } }), { times: 1 })
+  await activate(page)
+  await expect(page.getByRole('alert')).toContainText('Не удалось обновить')
+  const retry = page.waitForResponse('**/api/diary')
+  await button(page, 'Повторить').click()
+  expect((await retry).ok()).toBe(true)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByText('Пока нет записей')).toBeVisible()
+})
+
+test('Авто следует теме Telegram, выбор из профиля сохраняется при новом запуске', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await launch(page, signed(102))
+  await openTab(page, 'Профиль')
+  const root = page.locator('html')
+  await expect(themeOption(page, 'Авто')).toBeChecked()
+  await expect(root).toHaveCSS('color-scheme', 'light')
+  await telegramTheme(page, 'dark')
+  await expect(root).toHaveCSS('color-scheme', 'dark')
+  await themeOption(page, 'Светлая').click()
+  await expect(themeOption(page, 'Светлая')).toBeChecked()
+  await expect(root).toHaveCSS('color-scheme', 'light')
+  await expect(root).toHaveAttribute('data-bottom', '#ffffff')
+  await expect(root).toHaveAttribute('data-header', '#f5f6fb')
+  await expect(root).toHaveAttribute('data-background', '#f5f6fb')
+  await telegramTheme(page, 'light')
+  await telegramTheme(page, 'dark')
+  await expect(root).toHaveCSS('color-scheme', 'light')
+  await themeOption(page, 'Тёмная').click()
+  await expect(root).toHaveCSS('color-scheme', 'dark')
+  await expect(root).toHaveAttribute('data-bottom', '#202335')
+  await expect(root).toHaveAttribute('data-header', '#141521')
+
+  // В новой вкладке доступен тот же localStorage, но нет состояния первой страницы.
+  const reopened = await page.context().newPage()
+  try {
+    await launch(reopened, signed(103))
+    await openTab(reopened, 'Профиль')
+    await expect(themeOption(reopened, 'Авто')).toBeChecked()
+    await expect(reopened.locator('html')).toHaveCSS('color-scheme', 'light')
+    await launch(reopened, signed(102))
+    await expect(heading(reopened, 'Сегодня')).toBeVisible()
+    await expect(reopened.locator('html')).toHaveCSS('color-scheme', 'dark')
+    await openTab(reopened, 'Профиль')
+    await expect(themeOption(reopened, 'Тёмная')).toBeChecked()
+    await themeOption(reopened, 'Авто').click()
+    await expect(reopened.locator('html')).toHaveCSS('color-scheme', 'light')
+  } finally { await reopened.close() }
+})
+
+test('переключение тем работает при недоступном хранилище браузера', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', {
+      get() { throw new DOMException('Доступ запрещён', 'SecurityError') },
+    })
+  })
+  await launch(page, signed(102))
+  await openTab(page, 'Профиль')
+  await expect(themeOption(page, 'Авто')).toBeChecked()
+  await themeOption(page, 'Тёмная').click()
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark')
+  await themeOption(page, 'Светлая').click()
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'light')
 })
 
 test('дневник группирует блюда по сообщениям и отделяет вчерашние записи от сегодняшних', async ({ page }) => {
@@ -339,8 +435,8 @@ test('приглашение открывает Mini App, после приня�
   try {
     await launch(guest, signed(203, code))
     await expect(guest).toHaveTitle('Дневник калорий')
-    await expect(guest.locator('header')).toHaveText('Дневник калорий')
     await expect(heading(guest, 'Вас пригласили вести дневник')).toBeVisible()
+    await expect(guest.locator('header.brand')).toHaveCount(0)
     await expect(guest.getByText(/^Барнаул ·/)).toBeVisible()
     await expect(button(guest, 'Профиль')).toHaveCount(0)
     const diary = guest.waitForResponse('**/api/diary')
@@ -359,7 +455,7 @@ test('приглашение открывает Mini App, после приня�
     await button(page, 'Закрыть доступ').click()
     await page.locator('.van-dialog').getByText('Закрыть доступ', { exact: true }).click()
     await expect(page.getByText('ID 203')).toHaveCount(0)
-    await button(guest, 'Обновить дневник').click()
+    await activate(guest)
     await expect(heading(guest, 'Нужно приглашение')).toBeVisible()
     await expect(guest.getByRole('navigation')).toHaveCount(0)
     await launch(guest, signed(203, code))
@@ -368,8 +464,12 @@ test('приглашение открывает Mini App, после приня�
 })
 
 test('открытие вне Telegram или без разрешения не выдаёт профиль', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
   await launch(page, '')
   await expect(heading(page, 'Откройте в Telegram')).toBeVisible()
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'light')
   await launch(page, 'fake')
   await expect(heading(page, 'Нужен повторный вход')).toBeVisible()
   await launch(page, signed(19004))

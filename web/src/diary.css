@@ -25,26 +25,22 @@
 .van-theme-dark .diary-home {
   --card-shadow: 0 3px 14px #0000000a, 0 0 0 1px #ffffff08;
 }
-.diary-brand, .diary-heading, .records-heading, .date-row, .load-error {
+.diary-heading, .records-heading, .date-row, .load-error {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
-.diary-brand { justify-content: flex-start; margin-bottom: 22px; }
-.diary-brand .brand-text { font-size: 19px; letter-spacing: -.042em; }
-.diary-brand .logo { height: 36px; width: 36px; }
-.round-control, .setting-icon, .empty-icon {
+.setting-icon, .empty-icon {
   display: grid;
   place-items: center;
   width: 38px;
   height: 38px;
   border-radius: 50%;
-  color: var(--ink);
-  background: var(--surface);
+  flex-shrink: 0;
+  color: var(--accent);
+  background: var(--tint);
 }
-.round-control { box-shadow: var(--card-shadow); }
-.setting-icon, .empty-icon { flex-shrink: 0; color: var(--accent); background: var(--tint); }
 .diary-heading { margin: 0 0 14px; flex-wrap: wrap; }
 .diary-heading h1 { font-size: clamp(26px, 7.5vw, 32px); margin: 0; font-weight: 835; }
 .pick-date {
@@ -84,7 +80,7 @@
   font-weight: 680; min-height: 72px;
 }
 .diary-nav [aria-current] { color: var(--accent); font-weight: 820; }
-.diary-nav button:active, .round-control:active { transform: scale(.95); }
+.diary-nav button:active { transform: scale(.95); }
 .diary-nav button:focus-visible { border-radius: 10px; }
 .date-row { gap: 0; background: var(--surface); border-radius: 22px; box-shadow: var(--card-shadow); }
 .date-row button { display: grid; place-items: center; width: 38px; height: 40px; color: var(--accent); }
@@ -96,8 +92,6 @@
 .load-error { background: var(--bad-bg); color: var(--danger); padding: 10px 14px; margin-bottom: 14px; border-radius: 15px; font-size: 13px; }
 .load-error button { font-weight: 800; min-height: 36px; }
 @media (max-width: 360px) {
-  .diary-brand { margin-bottom: 15px; gap: 8px; }
-  .diary-brand .brand-text { font-size: 17px; }
   .diary-heading { margin-bottom: 10px; }
   .pick-date { font-size: 13px; }
   .diary-nav { padding-inline: 0; }

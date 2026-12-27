@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Loading as VanLoading, showToast } from 'vant'
 import {
   BookOpen, CalendarDays, ChartNoAxesColumn, ChevronLeft, ChevronRight, CircleUserRound, Clock3,
-  MessageCircle, Plus, RefreshCw, SlidersHorizontal, Target, Utensils,
+  Plus, SlidersHorizontal, Target, Utensils,
 } from '@lucide/vue'
 import { api, AppError, type Access, type Diary, type Goals, type Visibility } from '../api'
 import { visibilitySummary } from '../metrics'
@@ -17,7 +17,7 @@ import WeekChart from '../components/WeekChart.vue'
 import GoalsSheet from '../components/GoalsSheet.vue'
 import StepsSheet from '../components/StepsSheet.vue'
 import VisibilitySheet from '../components/VisibilitySheet.vue'
-import logo from '../diary-logo.svg?inline'
+import ThemePicker from '../components/ThemePicker.vue'
 
 const props = defineProps<{ access: Access }>()
 const emit = defineEmits<{ chat: []; denied: [reason: 'private' | 'auth'] }>()
@@ -154,13 +154,6 @@ onUnmounted(() => {
 
 <template>
   <div class="diary-home">
-    <header class="diary-brand">
-      <img class="logo" :src="logo" alt=""/>
-      <span class="brand-text">Дневник калорий</span>
-      <button class="round-control ml-auto" aria-label="Обновить дневник" :disabled="busy || saving" @click="load">
-        <RefreshCw :size="18" :class="{ 'animate-spin': busy }" />
-      </button>
-    </header>
     <main>
       <div class="diary-heading">
         <h1>{{ tab === 'Дневник' && isToday ? 'Сегодня' : tab }}</h1>
@@ -203,6 +196,7 @@ onUnmounted(() => {
       </template>
 
       <section v-show="tab === 'Профиль'" class="personal">
+        <ThemePicker />
         <div v-if="data" class="paper">
           <button class="row" aria-label="Дневные цели" @click="edit('goals')">
             <span class="setting-icon"><Target :size="20" /></span>
@@ -218,11 +212,6 @@ onUnmounted(() => {
             <span class="setting-icon"><Clock3 :size="20" /></span>
             <div>Местное время<small>{{ city(data.timeZone) }} · {{ time }}</small></div>
           </div>
-          <button class="row" @click="emit('chat')">
-            <span class="setting-icon"><MessageCircle :size="20" /></span>
-            <span class="grow">Перейти в чат<small>Введите «/» для списка команд</small></span>
-            <ChevronRight class="chevron" :size="18" />
-          </button>
         </div>
         <OwnerInvites v-if="access.invites" v-model:confirm-open="confirmOpen" :session="access.session"
           :initial="access.invites" @expired="emit('denied','auth')" />
