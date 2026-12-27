@@ -21,7 +21,19 @@ test('parseNutritionText: «354 ккал/1480 кДж», порядок поле�
 test('parseNutritionText: калорий в тексте нет — считаем из БЖУ; «жирные кислоты» не путаем с жирами', () => {
   const t = 'Пищевая ценность в 100г продукта (средние значения): белки- 7,0г; жиры- 32,0г (в том числе насыщенные жирные кислоты- 18,3); углеводы- 56,0; пищевые волокна- 2,3г';
   // 4·7 + 9·32 + 4·56 = 540
-  assert.deepEqual(parseNutritionText(t), { basisUnit: 'g', kcal: 540, protein: 7, fat: 32, carbs: 56 });
+  assert.deepEqual(parseNutritionText(t), { basisUnit: 'g', kcal: 540, protein: 7, fat: 32, carbs: 56, fiber: 2.3 });
+});
+
+test('клетчатка: приводим к 100 г только явное однозначное значение из той же строки', () => {
+  const parse = (fiber: string) => parseRoskachestvoCard('1', { response: {
+    title: 'Хлопья', product_info: [{ name: 'На порцию 50 г', info: '100 ккал, углеводы 10 г ' + fiber }],
+  } });
+  assert.equal(parse('клетчатка: 2,5 г')?.fiber100, 5);
+  assert.equal(parse('пищевых волокон 0 г')?.fiber100, 0);
+  assert.equal(parse('пищевые волокна 2 г')?.carbs100, 20);
+  for (const field of ['клетчатка 1 мг', 'клетчатка 51 г', 'клетчатка 1 г, пищевые волокна 2 г', 'клетчатка 5 %']) {
+    assert.equal(parse(field)?.fiber100, undefined, field);
+  }
 });
 
 test('parseNutritionText: пусто или без чисел → null', () => {

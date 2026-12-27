@@ -3,6 +3,66 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { MIGRATIONS } from './migrations.ts';
 
+test('обновление со схемы 14 сохраняет дневник и цели, новые показатели остаются неизвестными', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const migration of MIGRATIONS.slice(0, 14)) db.exec(migration);
+  db.exec(`
+    INSERT INTO user_profiles VALUES (1, 'Asia/Barnaul', 2100, 120, NULL, 200);
+    INSERT INTO entries VALUES (12, 1, '2026-01-02', '2026-01-02T03:04:05.000Z', 'чай', 'Asia/Barnaul');
+    INSERT INTO food VALUES (24, 12, 'чай', '200 мл', 5, NULL, 0, 1, NULL);
+    INSERT INTO products (barcode, name, kcal100, origin, fetched_at) VALUES ('1', 'А', 50, 'off', '2026-01-02');
+  `);
+  db.exec(MIGRATIONS[14]);
+  const profile = db.prepare('SELECT * FROM user_profiles WHERE user_id = 1').get();
+  assert.deepEqual({ ...profile }, {
+    user_id: 1, time_zone: 'Asia/Barnaul', kcal_goal: 2100, protein_goal: 120, fat_goal: null, carbs_goal: 200,
+    fiber_goal: null, steps_goal: null, show_kcal: 1, show_protein: 1, show_fat: 1, show_carbs: 1, show_fiber: 1, show_steps: 1,
+  });
+  assert.deepEqual({ ...db.prepare('SELECT kcal, fiber FROM food').get() }, { kcal: 5, fiber: null });
+  assert.deepEqual({ ...db.prepare('SELECT kcal100, fiber100 FROM products').get() }, { kcal100: 50, fiber100: null });
+  assert.throws(() => db.exec('UPDATE user_profiles SET fiber_goal = 10000'), /CHECK/);
+  assert.throws(() => db.exec('UPDATE user_profiles SET steps_goal = 1000000'), /CHECK/);
+  assert.throws(() => db.exec('UPDATE user_profiles SET show_steps = 2'), /CHECK/);
+  const insert = db.prepare('INSERT INTO daily_steps VALUES (1, ?, ?)');
+  assert.throws(() => insert.run('2026-02-29', 1), /CHECK/);
+  for (const value of [-1, 0.5, 1_000_000]) assert.throws(() => insert.run('2026-01-02', value), /CHECK/);
+  insert.run('2026-01-02', 0);
+  assert.throws(() => insert.run('2026-01-02', 10), /UNIQUE/);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('обновление со схемы 13 сохраняет калории и не задаёт цели БЖУ', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const migration of MIGRATIONS.slice(0, 13)) db.exec(migration);
+  db.exec("INSERT INTO user_profiles VALUES (1, 'Asia/Barnaul', 2150)");
+  db.exec(MIGRATIONS[13]);
+  const profile = db.prepare('SELECT * FROM user_profiles WHERE user_id = 1').get();
+  assert.equal(profile?.time_zone, 'Asia/Barnaul');
+  assert.equal(profile?.kcal_goal, 2150);
+  for (const column of ['protein_goal', 'fat_goal', 'carbs_goal']) {
+    assert.equal(profile?.[column], null);
+    const update = db.prepare(`UPDATE user_profiles SET ${column} = ? WHERE user_id = 1`);
+    for (const value of [0, -1, 50.5, 10000]) assert.throws(() => update.run(value), /CHECK/);
+    for (const value of [1, 9999, null]) assert.equal(update.run(value).changes, 1);
+  }
+});
+
+test('обновление со схемы 12 сохраняет пояс и оставляет цель пустой', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const migration of MIGRATIONS.slice(0, 12)) db.exec(migration);
+  db.exec("INSERT INTO user_profiles VALUES (1, 'Asia/Barnaul')");
+  db.exec(MIGRATIONS[12]);
+  const profile = db.prepare('SELECT time_zone, kcal_goal FROM user_profiles WHERE user_id = 1').get();
+  assert.equal(profile?.time_zone, 'Asia/Barnaul');
+  assert.equal(profile?.kcal_goal, null);
+  const update = db.prepare('UPDATE user_profiles SET kcal_goal = ? WHERE user_id = 1');
+  for (const value of [0, -1, 1500.5, 100000]) assert.throws(() => update.run(value), /CHECK/);
+  for (const value of [1, 99999, null]) assert.equal(update.run(value).changes, 1);
+});
+
 test('обновление со схемы 6 сохраняет дневник и сбрасывает потенциально неверные оценки товаров', (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());

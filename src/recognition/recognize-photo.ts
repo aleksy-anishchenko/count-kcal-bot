@@ -84,6 +84,7 @@ function fromLabel(
   if (!requestedBasis || amount.value !== 100) return { status: 'portion-unclear', product };
   const result = calculateProduct({
     ...product, kcal100: item.kcal, protein100: item.protein, fat100: item.fat, carbs100: item.carbs,
+    fiber100: item.fiber ?? null,
   }, portion);
   return { status: 'recognized', recognition: { ...result, source: 'label' }, product };
 }

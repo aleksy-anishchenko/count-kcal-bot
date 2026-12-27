@@ -88,7 +88,7 @@ async function requestRecognition({ text, images = [] }: RecognitionInput): Prom
     throw new Error(`DeepSeek вернул не-JSON: ${jsonText.slice(0, 200)}`);
   }
 
-  const result = normalizeRecognition(raw, hasImages);
+  const result = normalizeRecognition(raw, hasImages, text);
   if (result.incomplete) throw new IncompleteResponseError('Неполный список блюд');
   return result;
 }

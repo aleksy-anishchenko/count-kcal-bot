@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { after, beforeEach, test, type TestContext } from 'node:test';
+import type { LightMyRequestResponse } from 'fastify';
 import { hasAccess, type AccessPolicy } from '../access.ts';
 import { closeDb, db } from '../db/connection.ts';
-import { profileTimeZone, saveUserTimeZone } from '../db/profiles.ts';
+import { addEntry, getDayFood, type DaySummary } from '../db/entries.ts';
+import { profileTimeZone, saveUserTimeZone, type DiaryGoals, type MacroGoals, type Visibility } from '../db/profiles.ts';
 import { createMiniAppServer } from './app.ts';
 
 const owner = 101;
@@ -15,8 +17,14 @@ const policy: AccessPolicy = { miniAppUrl: origin, allowedUserIds: [member], own
 const botToken = '123456789:fake-test-token';
 const botUsername = 'KcalDiaryBot';
 const chatUrl = 'https://t.me/' + botUsername;
-const ready = { status: 'ready', chatUrl };
 const auth = '/api/auth/telegram';
+const diary = '/api/diary';
+const goal = '/api/diary/goal';
+const visibility = '/api/diary/visibility';
+const stepInput = '/api/diary/steps';
+const allVisible = { kcal: true, protein: true, fat: true, carbs: true, fiber: true, steps: true };
+const hidden = { kcal: false, protein: false, fat: false, carbs: false, fiber: false, steps: false };
+const noMacros = { protein: null, fat: null, carbs: null };
 const admin = '/api/admin/invites';
 const accept = '/api/invites/accept';
 const revoke = (id: number) => admin + '/' + id + '/revoke';
@@ -26,8 +34,17 @@ const dayMs = 86_400_000;
 
 beforeEach(() => {
   db.exec('DELETE FROM app_logins; DELETE FROM app_invites; DELETE FROM user_profiles;');
+  db.exec('DELETE FROM entries; DELETE FROM processed_actions;');
 });
 after(() => closeDb());
+
+function memberToken(response: LightMyRequestResponse) {
+  assert.equal(response.statusCode, 200);
+  const { session } = response.json<{ session: string }>();
+  assert.match(session, /^[\w-]{43}$/);
+  assert.deepEqual(response.json(), { status: 'ready', chatUrl, session });
+  return session;
+}
 
 let query = 0;
 function sign(id: number, startParam?: string) {
@@ -46,10 +63,10 @@ function sign(id: number, startParam?: string) {
 function client(t: TestContext, access = policy) {
   const server = createMiniAppServer({ botUsername, botToken, policy: access });
   t.after(() => server.close());
-  function post(url: string, session?: string, payload: Record<string, unknown> = {}, site = origin) {
+  function post(url: string, session?: string, payload: unknown = {}, site = origin) {
     return server.inject({
-      method: 'POST', url, payload,
-      headers: { origin: site, ...(session && { authorization: 'Bearer ' + session }) },
+      method: 'POST', url, payload: JSON.stringify(payload),
+      headers: { origin: site, 'content-type': 'application/json', ...(session && { authorization: 'Bearer ' + session }) },
     });
   }
   function login(id: number, timeZone = barnaul, startParam?: string) {
@@ -99,10 +116,10 @@ test('первый вход и смена зоны привязаны к под�
     initData: sign(member), timeZone: barnaul, id: owner, role: 'owner',
   });
   assert.equal(result.headers['cache-control'], 'no-store');
-  assert.deepEqual(result.json(), ready);
+  memberToken(result);
   assert.equal(profileTimeZone(member), barnaul);
   assert.equal(profileTimeZone(owner), null);
-  assert.deepEqual((await login(member, moscow)).json(), ready);
+  memberToken(await login(member, moscow));
   assert.equal(profileTimeZone(member), moscow);
   saveUserTimeZone(alice, barnaul);
   const denied = await post(auth, undefined, {
@@ -115,7 +132,9 @@ test('первый вход и смена зоны привязаны к под�
 
 test('без владельца у допущенного участника нет административных прав', async t => {
   const { login, post } = client(t, { ...policy, ownerId: null });
-  assert.deepEqual((await login(member)).json(), ready);
+  const session = memberToken(await login(member));
+  assert.equal((await post(diary, session)).statusCode, 200);
+  assert.equal((await post(admin, session)).statusCode, 403);
   assert.equal((await login(owner)).statusCode, 403);
   assert.equal((await post(admin, undefined, { id: member, role: 'owner' })).statusCode, 401);
 });
@@ -203,7 +222,9 @@ test('только подписанный start_param даёт просмотр,
   assert.equal(profileTimeZone(no), null);
   assert.equal(hasAccess(yes, policy), true);
   assert.equal(hasAccess(no, policy), false);
-  assert.deepEqual((await post(accept, sessions[winner])).json(), ready);
+  const token = memberToken(results[winner]);
+  assert.notEqual(token, sessions[winner]);
+  assert.equal(memberToken(await post(accept, sessions[winner])), token);
   assert.equal((await login(no, moscow, code)).statusCode, 403);
   assert.equal((await login(no)).statusCode, 403);
 });
@@ -220,7 +241,7 @@ test('отзыв до принятия закрывает уже открыто�
   assert.equal((await login(alice, barnaul, link.code)).statusCode, 403);
   assert.equal(profileTimeZone(alice), null);
   const valid = await sessionFor(bob, another.code);
-  assert.deepEqual((await post(accept, valid, { id: alice, timeZone: moscow })).json(), ready);
+  memberToken(await post(accept, valid, { id: alice, timeZone: moscow }));
   assert.equal(profileTimeZone(bob), barnaul);
   assert.equal(hasAccess(alice, policy), false);
 });
@@ -232,11 +253,11 @@ test('повторное принятие тем же человеком не р
   const second = await invite(adminSession);
   const a = await sessionFor(alice, first.code);
   const b = await sessionFor(alice, second.code);
-  assert.deepEqual((await post(accept, a)).json(), ready);
-  assert.deepEqual((await post(accept, b)).json(), ready);
-  assert.deepEqual((await login(alice, moscow, second.code)).json(), ready);
+  memberToken(await post(accept, a));
+  memberToken(await post(accept, b));
+  memberToken(await login(alice, moscow, second.code));
   const free = await sessionFor(bob, second.code);
-  assert.deepEqual((await post(accept, free)).json(), ready);
+  memberToken(await post(accept, free));
   assert.equal(profileTimeZone(alice), moscow);
   assert.equal(hasAccess(bob, policy), true);
 });
@@ -246,11 +267,19 @@ test('отзыв после принятия запрещает повторны
   const adminSession = await sessionFor(owner);
   const link = await invite(adminSession);
   const guestSession = await sessionFor(alice, link.code);
-  assert.equal((await post(accept, guestSession)).statusCode, 200);
-  assert.deepEqual((await login(alice)).json(), ready);
+  const token = memberToken(await post(accept, guestSession));
+  const another = memberToken(await login(alice));
+  assert.equal((await post(goal, token, { goal: 1830 })).statusCode, 200);
+  assert.equal((await post(diary, another)).json<{ goal: number }>().goal, 1830);
   assert.equal((await post(revoke(link.id), adminSession)).statusCode, 409);
   assert.equal(hasAccess(alice, policy), true);
   assert.equal((await post(revoke(link.id), adminSession, { usedBy: alice })).statusCode, 200);
+  for (const session of [token, another]) {
+    assert.equal((await post(diary, session)).statusCode, 403);
+    assert.equal((await post(goal, session, { goal: null })).statusCode, 403);
+    assert.equal((await post(visibility, session, { visible: hidden })).statusCode, 403);
+    assert.equal((await post(stepInput, session, { day: '2024-01-01', steps: 1 })).statusCode, 403);
+  }
   assert.equal((await post(accept, guestSession)).statusCode, 409);
   assert.equal((await login(alice, moscow)).statusCode, 403);
   assert.equal((await login(alice, moscow, link.code)).statusCode, 403);
@@ -266,6 +295,8 @@ test('приглашение истекает через сутки, а ключ
   const session = await sessionFor(alice, link.code);
   t.mock.timers.tick(600_000);
   assert.equal((await post(admin, adminSession)).statusCode, 401);
+  assert.equal((await post(diary, adminSession)).statusCode, 401);
+  assert.equal((await post(goal, adminSession, { goal: 1700 })).statusCode, 401);
   assert.equal((await post(accept, session)).statusCode, 401);
   t.mock.timers.tick(dayMs - 600_000 - 1000);
   const fresh = await sessionFor(bob, link.code);
@@ -273,4 +304,273 @@ test('приглашение истекает через сутки, а ключ
   assert.equal((await post(accept, fresh)).statusCode, 409);
   assert.equal((await login(alice, moscow, link.code)).statusCode, 403);
   assert.equal(hasAccess(bob, policy), false);
+});
+
+test('дневник открывает только сеанс участника, в том числе сразу после подтверждения', async t => {
+  const { post, invite, sessionFor } = client(t);
+  const { code } = await invite(await sessionFor(owner));
+  const payload = { initData: sign(alice, code), timeZone: barnaul };
+  const preview = (await post(auth, undefined, payload)).json<{ session: string }>().session;
+  for (const path of [diary, goal, visibility, stepInput]) {
+    assert.equal((await post(path, undefined, { session: preview, goal: 1800 })).statusCode, 401);
+    assert.equal((await post(path, preview, { goal: 1800 })).statusCode, 403);
+  }
+  const token = memberToken(await post(accept, preview));
+  assert.notEqual(token, preview);
+  assert.equal((await post(auth, undefined, payload)).statusCode, 401);
+  assert.equal((await post(accept, token)).statusCode, 403);
+  assert.equal((await post(admin, token)).statusCode, 403);
+  for (const path of [diary, goal]) {
+    assert.equal((await post(path, preview, { goal: 1800 })).statusCode, 403);
+    assert.equal((await post(path, token, { goal: 1800 })).statusCode, 200);
+  }
+});
+
+test('неделя заканчивается местным днём из профиля, чужие записи и поля запроса не влияют', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 31, 18, 20) });
+  const { sessionFor, post } = client(t);
+  const token = await sessionFor(member);
+  const adminToken = await sessionFor(owner, undefined, moscow);
+  const apple = { name: 'яблоко', amount: '100 г', kcal: 47.5, fat: 0, carbs: 11, protein: null, fiber: 2.4 };
+  const tea = { name: 'чай', amount: null, kcal: 0, fat: null, carbs: null, protein: null };
+  const latest = addEntry(member, 'текст из чата', [{ ...apple, details: { kind: 'estimate' } }, tea],
+    new Date('2026-12-31T18:10:00Z'), 'new');
+  const earlier = addEntry(member, 'запоздавшая запись', [apple], new Date('2026-12-31T17:15:00Z'), 'early');
+  assert.ok(latest && earlier);
+  addEntry(member, 'вчера', [tea], new Date('2026-12-31T16:30:00Z'), 'previous');
+  addEntry(owner, 'чужая запись', [apple], new Date(), 'owner');
+  const [first, second, third] = getDayFood(member, '2027-01-01');
+
+  const res = await post(diary, token, { id: owner, userId: owner, timeZone: moscow });
+  assert.equal(res.headers['cache-control'], 'no-store');
+  const empty = { foodCount: 0, kcal: 0, protein: 0, fat: 0, carbs: 0, fiber: 0,
+    kcalKnown: 0, proteinKnown: 0, fatKnown: 0, carbsKnown: 0, fiberKnown: 0 };
+  assert.deepEqual(res.json(), {
+    today: '2027-01-01', timeZone: barnaul, goal: null, macroGoals: noMacros,
+    fiberGoal: null, stepsGoal: null, visible: allVisible, steps: null,
+    days: [
+      ...[26, 27, 28, 29, 30].map(day => ({ day: '2026-12-' + day, ...empty })),
+      { day: '2026-12-31', ...empty, foodCount: 1, kcalKnown: 1, protein: null, fat: null, carbs: null, fiber: null },
+      { day: '2027-01-01', foodCount: 3, kcal: 95, protein: null, fat: 0, carbs: 22, fiber: 4.8,
+        kcalKnown: 3, proteinKnown: 0, fatKnown: 2, carbsKnown: 2, fiberKnown: 2 },
+    ],
+    entries: [
+      { id: latest.id, time: '01:10', food: [{ id: first.id, ...apple }, { id: second.id, ...tea }] },
+      { id: earlier.id, time: '00:15', food: [{ id: third.id, ...apple }] },
+    ],
+  });
+  const other = await post(diary, adminToken, { userId: member });
+  assert.equal(other.json<{ days: DaySummary[] }>().days[6].kcal, 47.5);
+
+  // Вторая сессия обновила профиль. Первая читает новый пояс, время вчерашнего чая остаётся барнаульским.
+  await sessionFor(member, undefined, moscow);
+  const changed = (await post(diary, token)).json<{
+    today: string; timeZone: string; entries: { time: string }[]; days: DaySummary[];
+  }>();
+  assert.equal(changed.today, '2026-12-31');
+  assert.equal(changed.timeZone, moscow);
+  assert.equal(changed.days[6].foodCount, 1);
+  assert.deepEqual(changed.entries.map(item => item.time), ['23:30']);
+  assert.equal((await post(diary, token, { day: '2027-01-01' })).statusCode, 400);
+});
+
+test('выбор давнего дня сохраняет прежнюю зону и неизвестные калории из старой базы', async t => {
+  const { sessionFor, post } = client(t);
+  const token = await sessionFor(member);
+  db.prepare('INSERT INTO entries(id, user_id, day, created_at, text) VALUES (10, ?, ?, ?, ?)')
+    .run(member, '2016-02-29', '2016-02-29T10:07:00.000Z', 'личное сообщение');
+  db.prepare('INSERT INTO entries(id, user_id, day, created_at, text) VALUES (11, ?, ?, ?, ?)')
+    .run(member, '2016-02-28', '2016-02-28T10:07:00.000Z', 'вчера');
+  db.exec(`
+    INSERT INTO food(id, entry_id, name, kcal) VALUES (42, 10, 'каша', NULL), (43, 10, 'сок', 150), (44, 11, 'суп', NULL);
+  `);
+  const response = await post(diary, token, { day: '2016-02-29' });
+  const { days, entries } = response.json<{ days: DaySummary[]; entries: unknown[] }>();
+  assert.equal(days[0].day, '2016-02-23');
+  assert.equal(days[5].foodCount, 1);
+  assert.equal(days[5].kcalKnown, 0);
+  assert.equal(days[6].day, '2016-02-29');
+  assert.equal(days[6].kcalKnown, 1);
+  assert.equal(days[6].kcal, 150);
+  assert.equal(days[6].foodCount, 2);
+  const missing = { amount: null, protein: null, fat: null, carbs: null };
+  assert.deepEqual(entries, [{ id: 10, time: '13:07', food: [
+    { id: 42, name: 'каша', kcal: null, ...missing }, { id: 43, name: 'сок', kcal: 150, ...missing },
+  ] }]);
+  for (const body of [[], null, '2016-02-29']) assert.equal((await post(diary, token, body)).statusCode, 400);
+  for (const day of ['2015-02-29', '2016-2-29', '2016-13-01', '2016-03-00', '2016-03-01T00:00Z', '', 1, [], null]) {
+    const invalid = await post(diary, token, { day });
+    assert.equal(invalid.statusCode, 400);
+    assert.deepEqual(invalid.json(), { error: 'day' });
+  }
+});
+
+test('цель принадлежит владельцу сеанса, переживает смену зоны, снимается только явным null', async t => {
+  const { sessionFor, post } = client(t);
+  const token = await sessionFor(member);
+  for (const value of [1, 99_999, 2150]) {
+    const saved = await post(goal, token, { goal: value, id: owner, userId: owner });
+    assert.deepEqual(saved.json(), { goal: value });
+  }
+  for (const value of [undefined, 0, -1, 100_000, 1.5, '2000', true, {}, []]) {
+    const invalid = await post(goal, token, { goal: value });
+    assert.equal(invalid.statusCode, 400);
+    assert.deepEqual(invalid.json(), { error: 'goal' });
+  }
+  const next = client(t);
+  const fresh = await next.sessionFor(member, undefined, moscow);
+  const adminToken = await next.sessionFor(owner);
+  assert.equal((await next.post(diary, fresh)).json<{ goal: number }>().goal, 2150);
+  assert.equal((await next.post(diary, adminToken)).json<{ goal: number | null }>().goal, null);
+  assert.deepEqual((await next.post(goal, fresh, { goal: null })).json(), { goal: null });
+  assert.equal((await post(diary, token)).json<{ goal: number | null }>().goal, null);
+});
+
+test('личные цели БЖУ сохраняются при смене зоны и при обновлении только калорий', async t => {
+  const { sessionFor, post } = client(t);
+  const token = await sessionFor(member);
+  const adminToken = await sessionFor(owner);
+  const macroGoals = { protein: 115, fat: 70, carbs: 210 };
+  const saved = await post(goal, token, { goal: 1950, macroGoals, userId: owner });
+  assert.deepEqual(saved.json(), { goal: 1950, macroGoals });
+  const other = (await post(diary, adminToken)).json<{ macroGoals: MacroGoals }>();
+  assert.deepEqual(other.macroGoals, noMacros);
+  const next = client(t);
+  const fresh = await next.sessionFor(member, undefined, moscow);
+  const read = async () => {
+    const response = await next.post(diary, fresh);
+    const { goal, macroGoals } = response.json<{ goal: number | null; macroGoals: MacroGoals }>();
+    return { goal, macroGoals };
+  };
+  assert.deepEqual(await read(), { goal: 1950, macroGoals });
+  assert.deepEqual((await post(goal, token, { goal: null })).json(), { goal: null });
+  assert.deepEqual(await read(), { goal: null, macroGoals });
+  for (const values of [{ protein: 1, fat: null, carbs: 9999 }, noMacros]) {
+    const update = { goal: null, macroGoals: values };
+    assert.deepEqual((await post(goal, token, update)).json(), update);
+    assert.deepEqual(await read(), update);
+  }
+});
+
+test('неполный или неверный набор целей не изменяет ни калории, ни БЖУ', async t => {
+  const { sessionFor, post } = client(t);
+  const token = await sessionFor(member);
+  const original = { goal: 1700, macroGoals: { protein: 95, fat: 60, carbs: null } };
+  assert.deepEqual((await post(goal, token, original)).json(), original);
+  const invalid = [
+    null, [], {}, 120, '120', { protein: 100 }, { protein: null, fat: 50 }, { ...noMacros, other: 1 },
+    ...['protein', 'fat', 'carbs'].flatMap(key => [0, -1, 1.5, 10_000, '70', true, {}, []]
+      .map(value => ({ ...noMacros, [key]: value }))),
+  ];
+  for (const macroGoals of invalid) {
+    const response = await post(goal, token, { goal: 1900, macroGoals });
+    assert.equal(response.statusCode, 400);
+    assert.deepEqual(response.json(), { error: 'goal' });
+  }
+  for (const value of [undefined, 0, '1900']) {
+    assert.equal((await post(goal, token, { goal: value, macroGoals: noMacros })).statusCode, 400);
+  }
+  const current = (await post(diary, token)).json<{ goal: number; macroGoals: MacroGoals }>();
+  assert.equal(current.goal, original.goal);
+  assert.deepEqual(current.macroGoals, original.macroGoals);
+});
+
+test('новые цели меняются вместе, старые клиенты не стирают цели для клетчатки и шагов', async t => {
+  const { sessionFor, post } = client(t);
+  const token = await sessionFor(member);
+  const goals = { goal: 1850, macroGoals: { protein: 80, fat: 60, carbs: 200 }, fiberGoal: 25, stepsGoal: 8500 };
+  for (const values of [{ fiberGoal: 1, stepsGoal: 1 }, { fiberGoal: 9999, stepsGoal: 999999 }, goals]) {
+    const update = { ...goals, ...values };
+    assert.deepEqual((await post(goal, token, { ...update, userId: owner })).json(), update);
+  }
+  for (const bad of [0, -1, 0.1, '12', false, {}, [], undefined, 1_000_000]) {
+    for (const field of ['fiberGoal', 'stepsGoal']) {
+      const invalid = await post(goal, token, { ...goals, goal: null, [field]: bad });
+      assert.equal(invalid.statusCode, 400);
+      assert.deepEqual(invalid.json(), { error: 'goal' });
+    }
+  }
+  assert.equal((await post(goal, token, { ...goals, fiberGoal: 10_000 })).statusCode, 400);
+  assert.equal((await post(goal, token, { ...goals, macroGoals: undefined })).statusCode, 400);
+  const read = async (session: string) => {
+    const response = await post(diary, session);
+    const { goal, macroGoals, fiberGoal, stepsGoal } = response.json<DiaryGoals>();
+    return { goal, macroGoals, fiberGoal, stepsGoal };
+  };
+  assert.deepEqual(await read(token), goals);
+  const empty = { goal: null, macroGoals: noMacros, fiberGoal: null, stepsGoal: null };
+  assert.deepEqual(await read(await sessionFor(owner)), empty);
+  for (const update of [{ goal: 1900 }, { goal: null, macroGoals: noMacros }, empty]) {
+    assert.deepEqual((await post(goal, token, update)).json(), update);
+    assert.deepEqual(await read(token), { ...goals, ...update });
+  }
+});
+
+test('можно скрыть все показатели, сохранив собственные цели и введённые шаги', async t => {
+  const { sessionFor, post } = client(t);
+  const token = await sessionFor(member);
+  const day = '2024-02-29';
+  const goals = { goal: 2000, macroGoals: noMacros, fiberGoal: 30, stepsGoal: 10000 };
+  await post(goal, token, goals);
+  await post(stepInput, token, { day, steps: 5100 });
+  const read = async (session: string) => (await post(diary, session, { day }))
+    .json<DiaryGoals & { visible: Visibility; steps: number | null }>();
+  const partial = { ...allVisible, kcal: false, fat: false, steps: false };
+  for (const visible of [partial, hidden]) {
+    assert.deepEqual((await post(visibility, token, { visible, userId: owner })).json(), { visible });
+    const current = await read(await sessionFor(member, undefined, moscow));
+    assert.deepEqual(current.visible, visible);
+    assert.equal(current.goal, goals.goal);
+    assert.equal(current.stepsGoal, goals.stepsGoal);
+    assert.equal(current.fiberGoal, goals.fiberGoal);
+    assert.equal(current.steps, 5100);
+  }
+  assert.deepEqual((await read(await sessionFor(owner))).visible, allVisible);
+  for (const visible of [undefined, null, [], {}, true, { kcal: true }, { ...allVisible, extra: true },
+    ...Object.keys(allVisible).map(key => ({ ...allVisible, [key]: 1 }))]) {
+    assert.equal((await post(visibility, token, { visible })).statusCode, 400);
+  }
+  await post(goal, token, { ...goals, stepsGoal: null });
+  assert.deepEqual((await read(token)).visible, hidden);
+});
+
+test('ручной ввод заменяет шаги только в выбранном дне своего дневника, ноль отличается от очистки', async t => {
+  const { sessionFor, post } = client(t);
+  const token = await sessionFor(member);
+  const adminToken = await sessionFor(owner);
+  const day = '2024-02-29';
+  const previous = '2024-02-28';
+  const read = async (session: string, day: string) =>
+    (await post(diary, session, { day, userId: owner })).json<{ steps: number | null }>().steps;
+  await post(stepInput, adminToken, { day, steps: 17 });
+  await post(stepInput, token, { day: previous, steps: 250 });
+  assert.equal(await read(token, day), null);
+  for (const steps of [123, 123, 999999, 0, null, null]) {
+    const result = await post(stepInput, token, { day, steps, userId: owner });
+    assert.deepEqual(result.json(), { day, steps });
+    assert.equal(await read(token, day), steps);
+    assert.equal(await read(token, previous), 250);
+    assert.equal(await read(adminToken, day), 17);
+  }
+});
+
+test('для шагов обязательна корректная дата до местного сегодня включительно и целый итог или null', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 31, 18, 30) });
+  const { sessionFor, post } = client(t);
+  const token = await sessionFor(member);
+  const day = '2027-01-01';
+  assert.equal((await post(stepInput, token, { day, steps: 9 })).statusCode, 200);
+  for (const steps of [undefined, -1, 1.5, 1_000_000, '1', false, [], {}]) {
+    const response = await post(stepInput, token, { day, steps });
+    assert.equal(response.statusCode, 400);
+    assert.deepEqual(response.json(), { error: 'steps' });
+  }
+  await sessionFor(member, undefined, moscow);
+  for (const invalid of [day, undefined, null, '2026-02-29', '2026-1-2', '2026-12-30T12:00Z', 123, []]) {
+    const response = await post(stepInput, token, { day: invalid, timeZone: barnaul, steps: null });
+    assert.equal(response.statusCode, 400);
+    assert.deepEqual(response.json(), { error: 'day' });
+  }
+  await sessionFor(member);
+  assert.equal((await post(diary, token)).json<{ steps: number }>().steps, 9);
 });

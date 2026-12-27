@@ -6,7 +6,7 @@ import { closeDb } from './connection.ts';
 import { saveUserTimeZone } from './profiles.ts';
 import {
   addEntry as save, deleteDayEntries, deleteEntryById, deleteLastEntry, findDuplicateEntry, getDayFood, isProcessed,
-  getDaySummaries, getDaySummary, getLastEntryIdOfDay, registerLatePhotos, requestDayClear, resolveDayClear,
+  getDayEntries, getDaySummaries, getDaySummary, getLastEntryIdOfDay, registerLatePhotos, requestDayClear, resolveDayClear,
 } from './entries.ts';
 
 after(() => closeDb());
@@ -43,6 +43,21 @@ test('дата и часовой пояс записи сохраняются п
   assert.equal(second.day, '2026-12-26');
   assert.equal(deleteEntryById(17, first.id)?.timeZone, 'Asia/Barnaul');
   assert.equal(deleteEntryById(17, second.id)?.timeZone, 'Europe/Moscow');
+});
+
+test('клетчатка: нули, неизвестные и частичные значения различаются в блюдах и итогах', () => {
+  const userId = 71;
+  addEntry(userId, 'обед', [
+    item('каша', 200, { fiber: 2.75 }), item('кофе', 3, { fiber: 0 }), item('банан', 90),
+  ], new Date('2026-10-19T08:00:00Z'));
+  addEntry(userId, 'ужин', [item('суп', 240, { fiber: null })], new Date('2026-10-20T08:00:00Z'));
+  const days = getDaySummaries(userId, ['2026-10-18', '2026-10-19', '2026-10-20']);
+  assert.deepEqual(days.map(d => [d.fiber, d.fiberKnown, d.foodCount]), [
+    [0, 0, 0], [2.75, 2, 3], [null, 0, 1],
+  ]);
+  const [{ food }] = getDayEntries(userId, '2026-10-19');
+  assert.deepEqual(food.map(f => f.fiber), [2.75, 0, undefined]);
+  assert.deepEqual(getDayFood(userId, '2026-10-19'), food);
 });
 
 test('getDaySummary: известна лишь часть значений жиров', () => {

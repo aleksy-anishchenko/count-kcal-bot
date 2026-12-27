@@ -7,7 +7,8 @@ interface TelegramHost {
   colorScheme?: string
   themeParams?: Record<string, string>
   onEvent?: (event: string, handler: () => void) => void
-  BackButton?: { show(): void; hide(): void; onClick(fn: () => void): void }
+  offEvent?: (event: string, handler: () => void) => void
+  BackButton?: { show(): void; hide(): void; onClick(fn: () => void): void; offClick?(fn: () => void): void }
   ready?(): void
 }
 

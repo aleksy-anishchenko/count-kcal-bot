@@ -44,7 +44,7 @@ test('скан хлопьев учитывает две порции и две �
     assert.match(url, /openfoodfacts.*fields=.*serving_size/);
     return Response.json({ status: 1, product: {
       product_name: 'Хлопья', quantity: '500 г', serving_size: '50 г', nutrition_data_per: '100g',
-      nutriments: { 'energy-kcal_100g': 350 },
+      nutriments: { 'energy-kcal_100g': 350, fiber_100g: 5.2 },
     } });
   });
   const tg = connectFakeTelegram(createBot('test'));
@@ -53,6 +53,7 @@ test('скан хлопьев учитывает две порции и две �
   await tg.sendPhoto('cereal', '½ порции');
   assert.match(sentText(await tg.sendPhoto('cereal', '2 шт')), /Ничего не записал/);
   assert.deepEqual(kcal(), [350, 3500, 87.5]);
+  assert.deepEqual(getDayFood(1, dayKey()).map(item => item.fiber), [5.2, 52, 1.3]);
   assert.equal(lookups, 1);
 });
 
@@ -68,7 +69,7 @@ test('декодер нашёл код, в карточке смешаны ос�
     modelCalls++;
     assert.ok(typeof init?.body === 'string');
     assert.match(init.body, /image_url/);
-    const answer = { barcode, source: 'label', food: [{ name: 'Хлопья', amount: '100 г', kcal: 80, protein: 4 }] };
+    const answer = { barcode, source: 'label', food: [{ name: 'Хлопья', amount: '100 г', kcal: 80, protein: 4, fiber: 2 }] };
     return Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] });
   });
   const tg = connectFakeTelegram(createBot('test'));
@@ -77,7 +78,9 @@ test('декодер нашёл код, в карточке смешаны ос�
   assert.match(reply, /rskrf\.ru/);
   assert.deepEqual(kcal(), [100]);
   assert.equal(getDayFood(1, dayKey())[0].protein, 5);
+  assert.equal(getDayFood(1, dayKey())[0].fiber, 2.5);
   assert.equal(getCachedProduct(barcode)?.product.kcal100, null);
+  assert.equal(getCachedProduct(barcode)?.product.fiber100, undefined);
   assert.equal(modelCalls, 1);
 });
 

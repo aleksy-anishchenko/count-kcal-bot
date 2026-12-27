@@ -1,5 +1,6 @@
 import { randomUUID, createHmac } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
+import type { Diary } from '../src/api'
 
 // Используем настоящую сборку Vue, Fastify и SQLite в памяти. Подменяем только Telegram.
 function signed(id: number, startParam?: string) {
@@ -19,6 +20,11 @@ async function launch(page: Page, initData: string) {
     contentType: 'application/javascript',
     body: `window.Telegram = { WebApp: {
       initData: ${JSON.stringify(initData)}, ready() {},
+      BackButton: {
+        show() {}, hide() {},
+        onClick(fn) { window.addEventListener('telegram-back', fn) },
+        offClick(fn) { window.removeEventListener('telegram-back', fn) }
+      },
       openTelegramLink(url) { document.body.dataset.chat = url },
       close() { document.body.dataset.closed = 'yes' }
     }}`,
@@ -28,27 +34,302 @@ async function launch(page: Page, initData: string) {
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const heading = (page: Page, name: string) => page.getByRole('heading', { name, exact: true })
 
-async function checkChatAccess(page: Page) {
-  await expect(heading(page, 'Доступ открыт')).toBeVisible()
-  await expect(page.getByText('Можно сразу написать боту, что съели, или отправить фото блюда.')).toBeVisible()
-  await expect(page.getByText('Чтобы увидеть список команд, введите в чате «/».')).toBeVisible()
+async function checkWidth(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()!.width)
+}
+
+async function openTab(page: Page, name: 'Дневник' | 'Статистика' | 'Профиль') {
+  await page.getByRole('navigation').getByRole('button', { name, exact: true }).click()
+  await expect(page.locator('h1')).toHaveText(name === 'Дневник' ? 'Сегодня' : name)
+}
+
+async function openGoals(page: Page) {
+  await openTab(page, 'Профиль')
+  await button(page, 'Дневные цели').click()
+}
+
+async function submitGoals(page: Page, action = 'Сохранить') {
+  const saved = page.waitForResponse('**/api/diary/goal')
+  await button(page, action).click()
+  expect((await saved).ok()).toBe(true)
+  await expect(button(page, 'Сохранить')).toBeHidden()
+}
+
+async function checkReadOnlyGoals(page: Page) {
+  await expect(page.getByRole('button', { name: /цел[ьи]/i })).toHaveCount(0)
+  await expect(page.locator('.day-card').getByRole('button')).toHaveCount(0)
+}
+
+async function checkMemberAccess(page: Page, city: string) {
+  await expect(page.locator('h1')).toHaveText('Сегодня')
+  await expect(page.getByRole('navigation').getByRole('button')).toHaveText(['Дневник', 'Статистика', 'Профиль'])
+  await expect(page.getByText('Пока нет записей')).toBeVisible()
+  await checkReadOnlyGoals(page)
+  await expect(page.getByText(/Овсянка|Кефир|Борщ/)).toHaveCount(0)
   await expect(page.getByText(/старт|\/start/i)).toHaveCount(0)
+  await checkWidth(page)
+  await openTab(page, 'Профиль')
+  await expect(page.getByText(city)).toBeVisible()
+  await expect(button(page, 'Дневные цели')).toBeVisible()
   await expect(button(page, 'Создать ссылку')).toHaveCount(0)
-  await button(page, 'Перейти в чат').click()
+  await expect(heading(page, 'Пригласить друга')).toHaveCount(0)
+  await checkWidth(page)
+  await openTab(page, 'Дневник')
+  await button(page, 'Добавить еду').click()
   await expect(page.locator('body')).toHaveAttribute('data-chat', 'https://t.me/KcalDiaryBot')
   await expect(page.locator('body')).toHaveAttribute('data-closed', 'yes')
 }
 
 test('у допущенного участника автоматически сохраняется зона и работает переход к боту', async ({ page }) => {
   const login = page.waitForRequest('**/api/auth/telegram')
+  const diary = page.waitForResponse('**/api/diary')
   await launch(page, signed(102))
   expect((await login).postDataJSON().timeZone).toBe('Europe/Moscow')
-  await expect(page.getByText(/^Москва ·/)).toBeVisible()
-  await checkChatAccess(page)
+  const response = await diary
+  expect(response.ok()).toBe(true)
+  expect(await response.text()).not.toMatch(/Овсянка|Кефир|Борщ/)
+  await checkMemberAccess(page, 'Москва')
+})
+
+test('дневник группирует блюда по сообщениям и отделяет вчерашние записи от сегодняшних', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await launch(page, signed(103))
+  await expect(page.locator('h1')).toHaveText('Сегодня')
+  const breakfast = page.getByRole('button', { name: /Овсянка/i })
+  const snack = page.getByRole('button', { name: /Кефир/i })
+  const lunch = page.getByRole('button', { name: /Борщ/i })
+  await expect(breakfast).toBeVisible()
+  await expect(snack).toBeVisible()
+  await expect(lunch).toHaveCount(0)
+  await expect(page.locator('body')).toContainText('460')
+  await expect(page.getByText('БЖУ известны не для всех блюд')).toBeVisible()
+  await expect(page.getByRole('main').locator('.fiber')).toContainText(/5\s*\*?\s*г/)
+  const banana = page.getByText('Банан', { exact: true })
+  await expect(banana).toBeHidden()
+  await breakfast.click()
+  await expect(banana).toBeVisible()
+  await expect(page.getByRole('listitem').getByText('Овсянка', { exact: true })).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: 'Овсянка' })).toContainText('Клетчатка 5 г')
+  await checkWidth(page)
+  await breakfast.click()
+  await expect(banana).toBeHidden()
+
+  await checkReadOnlyGoals(page)
+  await button(page, 'Предыдущий день').click()
+  await expect(page.locator('h1')).toHaveText('Дневник')
+  await expect(lunch).toBeVisible()
+  await expect(button(page, 'Добавить еду')).toHaveCount(0)
+  await expect(breakfast).toHaveCount(0)
+  await expect(snack).toHaveCount(0)
+  await checkWidth(page)
+  await openTab(page, 'Статистика')
+  await expect(page.getByText('В среднем', { exact: false })).toContainText('310 ккал')
+  await checkWidth(page)
+  await page.getByRole('button', { name: /, 310 ккал/ }).click()
+  await expect(heading(page, 'Дневник')).toBeVisible()
+  await expect(lunch).toBeVisible()
+  await button(page, 'К сегодняшнему дню').click()
+  await expect(page.locator('h1')).toHaveText('Сегодня')
+  await expect(snack).toBeVisible()
+  await expect(lunch).toHaveCount(0)
+})
+
+test('цели из профиля сохраняются после входа и учитывают неполные данные о жирах', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await launch(page, signed(103))
+  await openGoals(page)
+  const kcal = page.getByLabel('Калории', { exact: true })
+  const protein = page.getByLabel('Белки', { exact: true })
+  const fat = page.getByLabel('Жиры', { exact: true })
+  const carbs = page.getByLabel('Углеводы', { exact: true })
+  const fiber = page.getByLabel('Клетчатка', { exact: true })
+  const steps = page.getByLabel('Шаги', { exact: true })
+  await kcal.fill('100000')
+  await button(page, 'Сохранить').click()
+  await expect(page.getByRole('alert')).toContainText('Введите целое число')
+  await kcal.fill('1800')
+  await protein.fill('120')
+  await fat.fill('70')
+  await carbs.fill('200')
+  await fiber.fill('30')
+  await steps.fill('8500')
+  await submitGoals(page)
+  await openTab(page, 'Дневник')
+  const ring = page.locator('.progress-ring')
+  await expect(ring).toContainText(/1\s?800/)
+  await checkReadOnlyGoals(page)
+
+  await launch(page, signed(103))
+  await expect(ring).toContainText(/1\s?800/)
+  const proteins = page.locator('.nutrients .protein')
+  const fats = page.locator('.nutrients .fat')
+  const carbohydrates = page.locator('.nutrients .carbs')
+  await expect(proteins).toContainText(/15\s*\/\s*120\s*г/)
+  await expect(proteins).toContainText(/Осталось\s*105\s*г/)
+  await expect(proteins.locator('.track')).toBeVisible()
+  await expect(carbohydrates).toContainText(/69\s*\/\s*200\s*г/)
+  await expect(carbohydrates).toContainText(/Осталось\s*131\s*г/)
+  await expect(carbohydrates.locator('.track')).toBeVisible()
+  await expect(fats.locator('.track')).toHaveCount(0)
+  await expect(fats).not.toContainText('Осталось')
+  await checkWidth(page)
+
+  await openGoals(page)
+  await expect(fat).toHaveValue('70')
+  await expect(fiber).toHaveValue('30')
+  await expect(steps).toHaveValue('8500')
+  await protein.fill('')
+  await submitGoals(page)
+  await openTab(page, 'Дневник')
+  await expect(proteins.locator('.track')).toHaveCount(0)
+  await expect(proteins).not.toContainText('Осталось')
+  await expect(ring).toContainText(/1\s?800/)
+  await expect(carbohydrates).toContainText(/Осталось\s*131\s*г/)
+
+  await openGoals(page)
+  await kcal.fill('')
+  await submitGoals(page)
+  await launch(page, signed(103))
+  await expect(carbohydrates).toContainText(/Осталось\s*131\s*г/)
+  await expect(proteins.locator('.track')).toHaveCount(0)
+  await expect(ring).toHaveCount(0)
+  await openGoals(page)
+  await expect(fat).toHaveValue('70')
+  await expect(fiber).toHaveValue('30')
+  await expect(steps).toHaveValue('8500')
+  await submitGoals(page, 'Убрать все цели')
+  await openTab(page, 'Дневник')
+  await expect(ring).toHaveCount(0)
+  await expect(page.locator('.nutrients .track')).toHaveCount(0)
+  await openGoals(page)
+  await expect(fiber).toHaveValue('')
+  await expect(steps).toHaveValue('')
+  await expect(button(page, 'Убрать все цели')).toHaveCount(0)
+})
+
+test('при ошибке сохранения цель остаётся в форме и можно повторить', async ({ page }) => {
+  await launch(page, signed(102))
+  await openGoals(page)
+  const protein = page.getByLabel('Белки', { exact: true })
+  const kcal = page.getByLabel('Калории', { exact: true })
+  await protein.fill('10000')
+  await button(page, 'Сохранить').click()
+  await expect(page.getByRole('alert')).toContainText('Введите целое число')
+  await protein.fill('')
+  await kcal.fill('2050')
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/diary/goal', async route => {
+    await pending
+    await route.fulfill({ status: 503, json: { error: 'server' } })
+  }, { times: 1 })
+  const request = page.waitForRequest('**/api/diary/goal')
+  await button(page, 'Сохранить').click()
+  await request
+  await page.evaluate(() => window.dispatchEvent(new Event('telegram-back')))
+  await expect(button(page, 'Закрыть')).toBeDisabled()
+  release()
+  await expect(page.getByRole('alert')).toContainText('Не удалось сохранить')
+  await expect(kcal).toHaveValue('2050')
+  await submitGoals(page)
+  await openTab(page, 'Дневник')
+  await expect(page.getByText(/Осталось/)).toContainText(/2\s?050/)
+  await expect(page.locator('.nutrients .track')).toHaveCount(0)
+  await openGoals(page)
+  await submitGoals(page, 'Убрать все цели')
+  await openTab(page, 'Дневник')
+  await expect(page.locator('.progress-ring')).toHaveCount(0)
+})
+
+test('в профиле можно скрыть один или все показатели и вернуть их после нового входа', async ({ page }) => {
+  const metrics = {
+    Калории: '.day-card .energy', Белки: '.nutrients .protein', Жиры: '.nutrients .fat',
+    Углеводы: '.nutrients .carbs', Клетчатка: '.fiber', Шаги: '.steps',
+  }
+  const checkbox = (name: string) => page.getByRole('checkbox', { name, exact: true })
+  async function openSettings() {
+    await openTab(page, 'Профиль')
+    await button(page, 'Показатели на экране').click()
+    await expect(page.getByRole('checkbox')).toHaveCount(6)
+  }
+  async function saveSettings() {
+    const saved = page.waitForResponse('**/api/diary/visibility')
+    await button(page, 'Сохранить').click()
+    expect((await saved).ok()).toBe(true)
+    await expect(page.getByRole('checkbox')).toHaveCount(0)
+    await openTab(page, 'Дневник')
+  }
+  async function checkMetrics(hidden: string[]) {
+    await expect(page.getByText('Пока нет записей')).toBeVisible()
+    for (const [name, selector] of Object.entries(metrics)) {
+      await expect(page.getByRole('main').locator(selector), name).toBeVisible({ visible: !hidden.includes(name) })
+    }
+    await expect(button(page, 'Добавить еду')).toBeVisible()
+  }
+
+  await launch(page, signed(104))
+  await checkMetrics([])
+  await openSettings()
+  const names = Object.keys(metrics)
+  for (const name of names) await expect(checkbox(name)).toBeChecked()
+  await checkbox('Белки').uncheck()
+  await saveSettings()
+  await checkMetrics(['Белки'])
+
+  await openSettings()
+  await expect(checkbox('Белки')).not.toBeChecked()
+  for (const name of names) await checkbox(name).uncheck()
+  await saveSettings()
+  await checkMetrics(names)
+  await launch(page, signed(104))
+  await checkMetrics(names)
+  await openSettings()
+  for (const name of names) {
+    await expect(checkbox(name)).not.toBeChecked()
+    await checkbox(name).check()
+  }
+  await saveSettings()
+  await checkMetrics([])
+})
+
+test('шаги можно записать и исправить за выбранную дату независимо от других дней', async ({ page }) => {
+  const card = page.getByRole('main').locator('.steps')
+  async function saveSteps(day: string, steps: number) {
+    await button(page, 'Записать шаги').click()
+    await page.getByLabel('Шаги за день', { exact: true }).fill(String(steps))
+    const saved = page.waitForResponse('**/api/diary/steps')
+    await button(page, 'Сохранить').click()
+    const response = await saved
+    expect(response.ok()).toBe(true)
+    expect(response.request().method()).toBe('POST')
+    expect(response.request().postDataJSON()).toEqual({ day, steps })
+    await expect(button(page, 'Сохранить')).toBeHidden()
+  }
+
+  const diary = page.waitForResponse('**/api/diary')
+  await launch(page, signed(105))
+  const { today, days }: Diary = await (await diary).json()
+  const yesterday = days.at(-2)!.day
+  await saveSteps(today, 4321)
+  await expect(card).toContainText(/4\s?321/)
+  await button(page, 'Предыдущий день').click()
+  await expect(page.locator('h1')).toHaveText('Дневник')
+  await saveSteps(yesterday, 1234)
+  await expect(card).toContainText(/1\s?234/)
+  await saveSteps(yesterday, 2345)
+  await expect(card).toContainText(/2\s?345/)
+  await button(page, 'Следующий день').click()
+  await expect(card).toContainText(/4\s?321/)
+
+  await launch(page, signed(105))
+  await expect(card).toContainText(/4\s?321/)
+  await button(page, 'Предыдущий день').click()
+  await expect(card).toContainText(/2\s?345/)
 })
 
 test('приглашение открывает Mini App, после принятия сразу доступен чат', async ({ page, browser }) => {
   await launch(page, signed(101))
+  await openTab(page, 'Профиль')
   await button(page, 'Создать ссылку').click()
   const address = new URL(await page.getByLabel('Ссылка на приглашение').inputValue())
   expect(address.pathname).toBe('/KcalDiaryBot')
@@ -61,14 +342,26 @@ test('приглашение открывает Mini App, после приня�
     await expect(guest.locator('header')).toHaveText('Дневник калорий')
     await expect(heading(guest, 'Вас пригласили вести дневник')).toBeVisible()
     await expect(guest.getByText(/^Барнаул ·/)).toBeVisible()
+    await expect(button(guest, 'Профиль')).toHaveCount(0)
+    const diary = guest.waitForResponse('**/api/diary')
     await button(guest, 'Принять приглашение').click()
-    await checkChatAccess(guest)
-    expect(await guest.evaluate(() => document.body.scrollWidth)).toBe(320)
+    expect((await diary).ok()).toBe(true)
+    await checkMemberAccess(guest, 'Барнаул')
     await launch(page, signed(101))
+    await openTab(page, 'Профиль')
+    await expect(button(page, 'Создать ссылку')).toBeVisible()
     await expect(page.getByText('ID 203')).toBeVisible()
+    await button(page, 'Закрыть доступ').click()
+    await expect(page.locator('.van-dialog')).toBeVisible()
+    await page.evaluate(() => window.dispatchEvent(new Event('telegram-back')))
+    await expect(page.locator('.van-dialog')).toBeHidden()
+    await expect(heading(page, 'Профиль')).toBeVisible()
     await button(page, 'Закрыть доступ').click()
     await page.locator('.van-dialog').getByText('Закрыть доступ', { exact: true }).click()
     await expect(page.getByText('ID 203')).toHaveCount(0)
+    await button(guest, 'Обновить дневник').click()
+    await expect(heading(guest, 'Нужно приглашение')).toBeVisible()
+    await expect(guest.getByRole('navigation')).toHaveCount(0)
     await launch(guest, signed(203, code))
     await expect(heading(guest, 'Ссылка недоступна')).toBeVisible()
   } finally { await guest.close() }
@@ -82,4 +375,6 @@ test('открытие вне Telegram или без разрешения не �
   await launch(page, signed(19004))
   await expect(heading(page, 'Нужно приглашение')).toBeVisible()
   await expect(button(page, 'Перейти в чат')).toHaveCount(0)
+  await expect(button(page, 'Добавить еду')).toHaveCount(0)
+  await expect(button(page, 'Профиль')).toHaveCount(0)
 })

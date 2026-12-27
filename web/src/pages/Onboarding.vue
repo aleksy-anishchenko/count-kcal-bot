@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Button as VanButton, Loading as VanLoading } from 'vant'
-import { Clock3, Flame, LockKeyhole, MessageCircle, RefreshCw } from '@lucide/vue'
+import { Clock3, LockKeyhole, RefreshCw } from '@lucide/vue'
 import { api, AppError, type Login } from '../api'
 import { city } from '../cities'
 import { host } from '../theme'
-import OwnerInvites from '../components/OwnerInvites.vue'
+import DiaryHome from './DiaryHome.vue'
+import logo from '../diary-logo.svg?inline'
 import Plane from '../components/Plane.vue'
 
 const login = ref<Login>()
@@ -63,9 +64,10 @@ function openChat() {
 </script>
 
 <template>
-  <main class="entry-page">
+  <DiaryHome v-if="login?.status === 'ready' && !error" :access="login" @chat="openChat" @denied="error = $event" />
+  <main v-else class="entry-page">
     <header class="brand flex items-center">
-      <span class="logo"><Flame :size="23" /></span>
+      <img class="logo" :src="logo" alt="" />
       <span class="brand-text">Дневник калорий</span>
     </header>
     <section v-if="error" class="empty" role="alert">
@@ -76,25 +78,18 @@ function openChat() {
       <button v-if="['timeZone','server'].includes(error)" class="text-btn" @click="connect"><RefreshCw :size="17" />Повторить</button>
     </section>
     <section v-else-if="!login" class="empty" role="status"><VanLoading color="var(--primary)">Открываем дневник</VanLoading></section>
-    <template v-else>
+    <template v-else-if="login.status === 'invited'">
       <section class="panel welcome">
         <Plane />
-        <h1>{{ login.status === 'ready' ? 'Доступ открыт' : 'Вас пригласили вести дневник' }}</h1>
-        <p v-if="login.status === 'ready'" class="note">
-          Можно сразу написать боту, что съели, или отправить фото блюда.
-          Чтобы увидеть список команд, введите в чате «/».
-        </p>
-        <p v-else class="note">Напишите в чат, что съели, или отправьте фото блюда. Бот посчитает калории, белки, жиры и углеводы.</p>
+        <h1>Вас пригласили вести дневник</h1>
+        <p class="note">Напишите в чат, что съели, или отправьте фото блюда. Бот посчитает калории, белки, жиры и углеводы.</p>
         <div class="time-row"><Clock3 :size="18" />{{ city(zone) }} · {{ time }}</div>
         <small>Местное время устройства</small>
-        <VanButton v-if="login.status === 'invited'" class="primary" round block :loading="busy" @click="connect">
+        <VanButton class="primary" round block :loading="busy" @click="connect">
           Принять приглашение
         </VanButton>
-        <VanButton v-else class="primary" round block @click="openChat"><MessageCircle :size="18" />Перейти в чат</VanButton>
       </section>
       <p class="note text-center">Для оценки калорий бот может передавать текст и фотографии еды в DeepSeek.</p>
-      <OwnerInvites v-if="login.status === 'ready' && login.session && login.invites" :session="login.session"
-        :initial="login.invites" @expired="error = 'auth'" />
     </template>
   </main>
 </template>

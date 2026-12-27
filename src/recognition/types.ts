@@ -8,6 +8,8 @@ export type FoodItem = {
   protein: number | null;
   fat: number | null;
   carbs: number | null;
+  /** Клетчатка в граммах за порцию, только при наличии явных данных. */
+  fiber?: number | null;
   /** Только код бота ставит источник отдельного блюда, в том числе в смешанном обеде. */
   details?:
     | { kind: 'vilka'; city: 'Барнаул'; from: string; to: string; card: MenuCard; amount: number; stale: boolean }

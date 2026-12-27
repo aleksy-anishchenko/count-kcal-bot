@@ -4,6 +4,19 @@ import { calculateProduct, productPortion, recognitionFromProduct } from './port
 import { parseOpenFoodFactsProduct } from './sources/open-food-facts.ts';
 import { yogurt } from './test-fixtures.ts';
 
+test('клетчатка Open Food Facts считается по массе порции, без влияния на углеводы и калории', () => {
+  const parse = (fiber: unknown) => parseOpenFoodFactsProduct('1', { status: 1, product: {
+    product_name: 'Хлопья', quantity: '250 г', nutrition_data_per: '100g',
+    nutriments: { 'energy-kcal_100g': 300, carbohydrates_100g: 40, fiber_100g: fiber },
+  } });
+  const product = parse('5,2 г');
+  assert.ok(product && product.kcal100 !== null);
+  const item = recognitionFromProduct({ ...product, kcal100: product.kcal100 }, 'половина упаковки')?.food[0];
+  assert.deepEqual([item?.fiber, item?.carbs, item?.kcal], [6.5, 50, 375]);
+  assert.equal(parse(0)?.fiber100, 0);
+  for (const invalid of [-1, null, undefined, '200 мг', 101]) assert.equal(parse(invalid)?.fiber100, undefined);
+});
+
 test('масса из подписи, точная энергия и БЖУ для хранения', () => {
   const portion = productPortion(yogurt, 'съел 150 г');
   assert.ok(portion);

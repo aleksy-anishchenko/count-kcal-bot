@@ -2,6 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeRecognition } from './normalize.ts';
 
+test('клетчатку принимает с этикетки или при указании в сообщении, для простой оценки выбрасывает', () => {
+  const data = { source: 'label', food: [{ name: 'яблоко', fiber: '2,5 г' }] };
+  assert.equal(normalizeRecognition(data, true).food[0].fiber, 2.5);
+  assert.equal(normalizeRecognition(data, false, 'яблоко 100 г').food[0].fiber, undefined);
+  assert.equal(normalizeRecognition({ ...data, source: 'estimate' }, true).food[0].fiber, undefined);
+  for (const text of ['яблоко, клетчатка 2,5 г', 'яблоко 2,5 г пищевых волокон', 'пищевые волокна: 2,5 г']) {
+    assert.equal(normalizeRecognition(data, false, text).food[0].fiber, 2.5);
+  }
+  for (const fiber of [null, -1, '10 мг', '1–2', true]) {
+    assert.equal(normalizeRecognition({ source: 'label', food: [{ name: 'чай', fiber }] }, true).food[0].fiber, undefined);
+  }
+  assert.equal(normalizeRecognition({ source: 'label', food: [{ name: 'чай', fiber: 0 }] }, true).food[0].fiber, 0);
+});
+
 test('числа строками с верной единицей и без неё', () => {
   const { food } = normalizeRecognition({ food: [{ name: 'x', kcal: '1 200 ккал', protein: '9,5', fat: '0,125 г', carbs: '2.6 g' }] });
   assert.deepEqual(food, [{ name: 'x', amount: null, kcal: 1200, protein: 9.5, fat: 0.125, carbs: 2.6 }]);

@@ -78,6 +78,7 @@ export function parseRoskachestvoCard(barcode: string, data: unknown): Product |
     protein100: nutrition?.protein ?? null,
     fat100: nutrition?.fat ?? null,
     carbs100: nutrition?.carbs ?? null,
+    ...(nutrition?.fiber != null && { fiber100: nutrition.fiber }),
     nutritionEstimated: false,
     origin: 'rskrf',
     link: typeof card.product_link === 'string' ? card.product_link : null,
@@ -90,6 +91,7 @@ type Nutrition = {
   protein: number | null;
   fat: number | null;
   carbs: number | null;
+  fiber?: number;
 };
 
 // «На 100 г», «в порции 250 г», «пищевая ценность (средние значения) 100 г».
@@ -116,7 +118,7 @@ function macro(text: string, label: RegExp): number | null {
   // Проверка конца поля защищает от «мг» и от чтения одной части дроби.
   const rest = text.slice(match.index + match[0].length);
   if (label.test(rest)) return null;
-  const value = /^\s*[-–—:]?\s*(\d+(?:[.,]\d+)?)(?![.,]\d)(?:\s*(?:грамм(?:ов|а)?|гр|г|g))?(?=\s*(?:[.,;()/]|бел|жир|углевод|калори|энергет|$))/i.exec(rest);
+  const value = /^\s*[-–—:]?\s*(\d+(?:[.,]\d+)?)(?![.,]\d)(?:\s*(?:грамм(?:ов|а)?|гр|г|g))?(?=\s*(?:[.,;()/]|бел|жир|углевод|клетчатк|пищев|калори|энергет|$))/i.exec(rest);
   return nutrientValue(value?.[1], 'g');
 }
 
@@ -127,6 +129,7 @@ export function parseNutritionText(text: string): Nutrition | null {
   const protein = macro(text, /(?<!\p{L})бел(?:ок|к(?:и|а|ов))(?!\p{L})/iu);
   const fat = macro(text, /(?<!\p{L})жир(?:ы|а|ов)?(?!\p{L})/iu);
   const carbs = macro(text, /(?<!\p{L})углевод(?:ы|а|ов)?(?!\p{L})/iu);
+  const fiber = macro(text, /(?<!\p{L})(?:клетчатк[аиу]|пищев(?:ые\s+волокна|ых\s+волокон))(?!\p{L})/iu);
   // «630 кДж/150 ккал» и «354 ккал/1480 кДж» — берём число перед «ккал».
   const mentions = text.match(/ккал(?!\p{L})/giu);
   let kcal: number | null;
@@ -145,5 +148,6 @@ export function parseNutritionText(text: string): Nutrition | null {
     protein: scale(protein, 100, basis.value),
     fat: scale(fat, 100, basis.value),
     carbs: scale(carbs, 100, basis.value),
+    ...(fiber !== null && fiber <= basis.value && { fiber: scale(fiber, 100, basis.value) }),
   };
 }

@@ -29,6 +29,7 @@ export function parseOpenFoodFactsProduct(barcode: string, data: unknown): Produ
   const basis = toTrimmedString(product.nutrition_data_per)?.toLowerCase().replace(/\s/g, '');
   const basisUnit = basis === '100ml' ? 'ml' : basis === '100g' ? 'g' : undefined;
   const servingSize = toTrimmedString(product.serving_size);
+  const fiber100 = nutrientValue(nutriments.fiber_100g, 'g');
 
   return {
     barcode,
@@ -42,6 +43,7 @@ export function parseOpenFoodFactsProduct(barcode: string, data: unknown): Produ
     protein100: kcal100 === null ? null : nutrientValue(nutriments.proteins_100g, 'g'),
     fat100: kcal100 === null ? null : nutrientValue(nutriments.fat_100g, 'g'),
     carbs100: kcal100 === null ? null : nutrientValue(nutriments.carbohydrates_100g, 'g'),
+    ...(fiber100 !== null && fiber100 <= 100 && { fiber100 }),
     nutritionEstimated: false,
     origin: 'off',
     link: `${PAGE_URL}${barcode}`,

@@ -187,4 +187,44 @@ export const MIGRATIONS: string[] = [
     DELETE FROM pending_app_invites WHERE invite_id = NEW.id OR user_id = NEW.used_by;
   END;
   `,
+
+  // 13. Цель на день задаёт сам пользователь. Без цели оставляем NULL.
+  `
+  ALTER TABLE user_profiles ADD COLUMN kcal_goal INTEGER
+    CHECK (kcal_goal IS NULL OR (typeof(kcal_goal) = 'integer' AND kcal_goal BETWEEN 1 AND 99999));
+  `,
+
+  // 14. Независимые цели по белкам, жирам и углеводам в граммах за день.
+  `
+  ALTER TABLE user_profiles ADD COLUMN protein_goal INTEGER
+    CHECK (protein_goal IS NULL OR (typeof(protein_goal) = 'integer' AND protein_goal BETWEEN 1 AND 9999));
+  ALTER TABLE user_profiles ADD COLUMN fat_goal INTEGER
+    CHECK (fat_goal IS NULL OR (typeof(fat_goal) = 'integer' AND fat_goal BETWEEN 1 AND 9999));
+  ALTER TABLE user_profiles ADD COLUMN carbs_goal INTEGER
+    CHECK (carbs_goal IS NULL OR (typeof(carbs_goal) = 'integer' AND carbs_goal BETWEEN 1 AND 9999));
+  `,
+
+  // 15. Прежние записи не содержат сведений о клетчатке. Видимость не меняет цели и историю.
+  `
+  ALTER TABLE food ADD COLUMN fiber REAL;
+  ALTER TABLE products ADD COLUMN fiber100 REAL;
+
+  ALTER TABLE user_profiles ADD COLUMN fiber_goal INTEGER
+    CHECK (fiber_goal IS NULL OR (typeof(fiber_goal) = 'integer' AND fiber_goal BETWEEN 1 AND 9999));
+  ALTER TABLE user_profiles ADD COLUMN steps_goal INTEGER
+    CHECK (steps_goal IS NULL OR (typeof(steps_goal) = 'integer' AND steps_goal BETWEEN 1 AND 999999));
+  ALTER TABLE user_profiles ADD COLUMN show_kcal INTEGER NOT NULL DEFAULT 1 CHECK (show_kcal IN (0, 1));
+  ALTER TABLE user_profiles ADD COLUMN show_protein INTEGER NOT NULL DEFAULT 1 CHECK (show_protein IN (0, 1));
+  ALTER TABLE user_profiles ADD COLUMN show_fat INTEGER NOT NULL DEFAULT 1 CHECK (show_fat IN (0, 1));
+  ALTER TABLE user_profiles ADD COLUMN show_carbs INTEGER NOT NULL DEFAULT 1 CHECK (show_carbs IN (0, 1));
+  ALTER TABLE user_profiles ADD COLUMN show_fiber INTEGER NOT NULL DEFAULT 1 CHECK (show_fiber IN (0, 1));
+  ALTER TABLE user_profiles ADD COLUMN show_steps INTEGER NOT NULL DEFAULT 1 CHECK (show_steps IN (0, 1));
+
+  CREATE TABLE daily_steps (
+    user_id INTEGER NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+    day     TEXT NOT NULL CHECK (day >= '0001-01-01' AND date(day, '+0 days') IS day),
+    steps   INTEGER NOT NULL CHECK (typeof(steps) = 'integer' AND steps BETWEEN 0 AND 999999),
+    PRIMARY KEY (user_id, day)
+  ) WITHOUT ROWID;
+  `,
 ];

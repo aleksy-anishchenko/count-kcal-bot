@@ -1,7 +1,7 @@
 import type { DaySummary, EntryRow } from '../db/entries.ts';
 import type { Product } from '../products/product.ts';
 import type { FoodItem, NutritionSource } from '../recognition/types.ts';
-import { dayKey, formatterByZone } from '../utils/days.ts';
+import { dayKey, formatTime } from '../utils/days.ts';
 import { truncate } from '../utils/text.ts';
 
 // Ключ дня — дата без времени, поэтому форматируем как UTC-полночь.
@@ -9,10 +9,7 @@ const dayFormatter = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', weekday
 
 export const formatDay = (day: string): string => dayFormatter.format(new Date(`${day}T00:00:00Z`));
 
-// А created_at — настоящий момент. Для старых записей без time_zone сохраняем прежний TZ.
-const timeFormatter = formatterByZone('ru-RU', { hour: '2-digit', minute: '2-digit' });
-
-export const formatTime = (date: Date, timeZone?: string): string => timeFormatter(timeZone).format(date);
+export { formatTime };
 
 export const formatDayLabel = (day: string, timeZone?: string): string =>
   day === dayKey(new Date(), timeZone) ? 'сегодня' : formatDay(day);
@@ -20,7 +17,7 @@ export const formatDayLabel = (day: string, timeZone?: string): string =>
 export const formatNumber = (value: number | null | undefined): string =>
   (value == null ? '?' : String(Math.round(value)));
 
-export function formatTotals(summary: Omit<DaySummary, 'day'>): string {
+export function formatTotals(summary: Omit<DaySummary, 'day' | 'kcalKnown' | 'fiber' | 'fiberKnown'>): string {
   const macro = (value: number | null, known: number) => {
     const partial = known > 0 && known < summary.foodCount ? ` (по ${known} из ${summary.foodCount})` : '';
     return formatNumber(value) + partial;

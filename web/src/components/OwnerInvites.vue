@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Button as VanButton, showConfirmDialog, showToast } from 'vant'
+import { Button as VanButton, Dialog as VanDialog, showToast } from 'vant'
 import { Check, Copy, Link2, Plus } from '@lucide/vue'
 import { api, AppError, type Invite } from '../api'
 
@@ -11,21 +11,16 @@ const creating = ref(false)
 const created = ref<{ id: number; url: string }>()
 const field = ref<HTMLInputElement>()
 const error = ref('')
+const confirmOpen = defineModel<boolean>('confirmOpen', { required: true })
+const pending = ref<Invite>()
+
+function confirmRevoke(item: Invite) {
+  pending.value = item
+  confirmOpen.value = true
+}
 
 async function update(item?: Invite) {
   if (creating.value) return
-  if (item) {
-    const used = item.usedBy !== null
-    try {
-      await showConfirmDialog({
-        title: used ? 'Закрыть доступ по приглашению?' : 'Отозвать ссылку?',
-        message: used ? 'Дневник сохранится. Если участник также в списке разрешённых, доступ через этот список останется.'
-          : 'Друг больше не сможет войти по этой ссылке.',
-        cancelButtonText: 'Отмена', confirmButtonText: used ? 'Закрыть доступ' : 'Отозвать',
-        confirmButtonColor: 'var(--danger)',
-      })
-    } catch { return }
-  }
   creating.value = true
   error.value = ''
   try {
@@ -79,8 +74,14 @@ async function copy() {
           <small v-if="item.usedBy" class="wrap-anywhere">ID {{ item.usedBy }}</small>
           <small v-else>До {{ new Date(item.expires).toLocaleString('ru', { dateStyle: 'short', timeStyle: 'short' }) }}</small>
         </div>
-        <button class="revoke" :disabled="creating" @click="update(item)">{{ item.usedBy ? 'Закрыть доступ' : 'Отозвать' }}</button>
+        <button class="revoke" :disabled="creating" @click="confirmRevoke(item)">{{ item.usedBy ? 'Закрыть доступ' : 'Отозвать' }}</button>
       </article>
     </div>
+    <VanDialog v-model:show="confirmOpen" show-cancel-button teleport="body"
+      :title="pending?.usedBy ? 'Закрыть доступ по приглашению?' : 'Отозвать ссылку?'"
+      :message="pending?.usedBy ? 'Дневник сохранится. Если участник также в списке разрешённых, доступ через этот список останется.'
+        : 'Друг больше не сможет войти по этой ссылке.'"
+      cancel-button-text="Отмена" :confirm-button-text="pending?.usedBy ? 'Закрыть доступ' : 'Отозвать'"
+      confirm-button-color="var(--danger)" @confirm="pending && update(pending)" />
   </section>
 </template>

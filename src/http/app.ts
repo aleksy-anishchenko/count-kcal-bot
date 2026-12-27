@@ -1,9 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import fastifyStatic from '@fastify/static';
-import Fastify, { type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { hasAccess, type AccessPolicy } from '../access.ts';
+import { getDayEntries, getDaySummaries } from '../db/entries.ts';
 import { acceptInvite, createInvite, listInvites, pendingInvite, previewInvite, revokeInvite } from '../db/invites.ts';
-import { claimLogin, isTimeZone, saveUserTimeZone } from '../db/profiles.ts';
+import {
+  claimLogin, getUserProfile, isTimeZone, metrics, profileTimeZone, saveGoals, saveUserTimeZone, saveVisibility,
+  type DiaryGoals, type GoalUpdate, type MacroGoals, type Visibility,
+} from '../db/profiles.ts';
+import { getDaySteps, saveDaySteps } from '../db/steps.ts';
+import { dayKey, formatTime, isDayKey, lastDays } from '../utils/days.ts';
 import { MAX_AGE_SECONDS, verifyTelegramInitData } from './telegram.ts';
 
 type Options = {
@@ -14,7 +20,35 @@ type Options = {
   dist?: string;
 };
 
-type Session = { id: number; zone: string; until: number; inviteHash?: string };
+type Session = { id: number; zone: string; until: number; inviteHash?: string; readyToken?: string };
+
+function isGoal(value: unknown, max: number): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= max);
+}
+
+function isMacroGoals(value: unknown): value is MacroGoals {
+  return value !== null && typeof value === 'object' && Object.keys(value).length === 3
+    && 'protein' in value && isGoal(value.protein, 9_999)
+    && 'fat' in value && isGoal(value.fat, 9_999)
+    && 'carbs' in value && isGoal(value.carbs, 9_999);
+}
+
+type GoalBody = Partial<Record<keyof DiaryGoals, unknown>>;
+
+function parseGoals({ goal, macroGoals, fiberGoal, stepsGoal }: GoalBody): GoalUpdate | null {
+  if (!isGoal(goal, 99_999)) return null;
+  if (macroGoals === undefined && fiberGoal === undefined && stepsGoal === undefined) return { goal };
+  if (!isMacroGoals(macroGoals)) return null;
+  if (fiberGoal === undefined && stepsGoal === undefined) return { goal, macroGoals };
+  if (!isGoal(fiberGoal, 9_999) || !isGoal(stepsGoal, 999_999)) return null;
+  return { goal, macroGoals, fiberGoal, stepsGoal };
+}
+
+function isVisibility(value: unknown): value is Visibility {
+  return value !== null && typeof value === 'object' && Object.keys(value).length === metrics.length
+    && metrics.every(key => Object.hasOwn(value, key))
+    && Object.values(value).every(flag => typeof flag === 'boolean');
+}
 
 // Браузер держит случайный ключ в памяти только до закрытия страницы.
 // После перезапуска процесса для нового сеанса придётся заново открыть Mini App.
@@ -44,6 +78,16 @@ export function createMiniAppServer({ botUsername, botToken, policy, dist, hasMa
   const sessions = createSessions();
   const chatUrl = 'https://t.me/' + botUsername;
   const ownerId = policy.ownerId;
+
+  // Приглашение можно только подтвердить. Отзыв доступа действует и на уже открытый дневник.
+  function memberSession(request: FastifyRequest, reply: FastifyReply) {
+    const session = sessions.read(request);
+    if (!session) void reply.code(401).send({ error: 'auth' });
+    else if (session.inviteHash || !hasAccess(session.id, policy)) void reply.code(403).send({ error: 'private' });
+    else return session;
+    return null;
+  }
+
   app.addHook('onRequest', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     reply.header('X-Content-Type-Options', 'nosniff');
@@ -78,8 +122,8 @@ export function createMiniAppServer({ botUsername, botToken, policy, dist, hasMa
     }
     if (!claim()) return reply.code(401).send({ error: 'auth' });
     saveUserTimeZone(id, timeZone);
-    const admin = id === ownerId ? { invites: listInvites(id), session: sessions.open(id, timeZone) } : {};
-    return { status: 'ready', chatUrl, ...admin };
+    const admin = id === ownerId ? { invites: listInvites(id) } : {};
+    return { status: 'ready', chatUrl, session: sessions.open(id, timeZone), ...admin };
   });
 
   app.post('/api/invites/accept', (request, reply) => {
@@ -90,12 +134,67 @@ export function createMiniAppServer({ botUsername, botToken, policy, dist, hasMa
     if (!hasAccess(session.id, policy) && !acceptInvite(ownerId, session.inviteHash, session.id, session.zone)) {
       return reply.code(409).send({ error: 'invite' });
     }
-    return { status: 'ready', chatUrl };
+    session.readyToken ??= sessions.open(session.id, session.zone);
+    return { status: 'ready', chatUrl, session: session.readyToken };
+  });
+
+  app.post<{ Body: { day?: unknown } }>('/api/diary', (request, reply) => {
+    const session = memberSession(request, reply);
+    if (!session) return reply;
+    const body = request.body;
+    if (body !== undefined && (!body || typeof body !== 'object' || Array.isArray(body))) {
+      return reply.code(400).send({ error: 'request' });
+    }
+    const profile = getUserProfile(session.id);
+    if (!profile) return reply.code(403).send({ error: 'private' });
+    const { timeZone, goal, macroGoals, fiberGoal, stepsGoal, visible } = profile;
+    const today = dayKey(new Date(), timeZone);
+    const { day = today } = body ?? {};
+    if (!isDayKey(day) || day > today) return reply.code(400).send({ error: 'day' });
+
+    const days = getDaySummaries(session.id, lastDays(7, day));
+    const entries = getDayEntries(session.id, day).map(({ id, createdAt, timeZone, food }) => ({
+      id, time: formatTime(new Date(createdAt), timeZone ?? undefined), food,
+    }));
+    const steps = getDaySteps(session.id, day);
+    return { today, timeZone, goal, macroGoals, fiberGoal, stepsGoal, visible, steps, days, entries };
+  });
+
+  app.post<{ Body: GoalBody }>('/api/diary/goal', (request, reply) => {
+    const session = memberSession(request, reply);
+    if (!session) return reply;
+    const update = parseGoals(request.body ?? {});
+    if (!update) return reply.code(400).send({ error: 'goal' });
+    if (!saveGoals(session.id, update)) return reply.code(403).send({ error: 'private' });
+    return update;
+  });
+
+  app.post<{ Body: { visible?: unknown } }>('/api/diary/visibility', (request, reply) => {
+    const session = memberSession(request, reply);
+    if (!session) return reply;
+    const visible = request.body?.visible;
+    if (!isVisibility(visible)) return reply.code(400).send({ error: 'visible' });
+    if (!saveVisibility(session.id, visible)) return reply.code(403).send({ error: 'private' });
+    return { visible };
+  });
+
+  app.post<{ Body: { day?: unknown; steps?: unknown } }>('/api/diary/steps', (request, reply) => {
+    const session = memberSession(request, reply);
+    if (!session) return reply;
+    const timeZone = profileTimeZone(session.id);
+    if (!timeZone) return reply.code(403).send({ error: 'private' });
+    const { day, steps } = request.body ?? {};
+    if (!isDayKey(day) || day > dayKey(new Date(), timeZone)) return reply.code(400).send({ error: 'day' });
+    if (steps !== null && (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 0 || steps > 999_999)) {
+      return reply.code(400).send({ error: 'steps' });
+    }
+    saveDaySteps(session.id, day, steps);
+    return { day, steps };
   });
 
   app.post('/api/admin/invites', (request, reply) => {
-    const session = sessions.read(request);
-    if (!session) return reply.code(401).send({ error: 'auth' });
+    const session = memberSession(request, reply);
+    if (!session) return reply;
     if (session.id !== ownerId) return reply.code(403).send({ error: 'private' });
     const link = createInvite(ownerId);
     const url = chatUrl + (hasMainApp ? '?startapp=' : '?start=') + link.code;
@@ -103,8 +202,8 @@ export function createMiniAppServer({ botUsername, botToken, policy, dist, hasMa
   });
 
   app.post<{ Params: { id: string }; Body: { usedBy?: number | null } }>('/api/admin/invites/:id/revoke', (request, reply) => {
-    const session = sessions.read(request);
-    if (!session) return reply.code(401).send({ error: 'auth' });
+    const session = memberSession(request, reply);
+    if (!session) return reply;
     if (session.id !== ownerId) return reply.code(403).send({ error: 'private' });
     const id = Number(request.params.id);
     const expected = request.body?.usedBy ?? null;

@@ -52,6 +52,7 @@ export function calculateProduct(product: ProductWithNutrition, { quantity, amou
       protein: scale(product.protein100, value),
       fat: scale(product.fat100, value),
       carbs: scale(product.carbs100, value),
+      ...(product.fiber100 != null && { fiber: scale(product.fiber100, value) }),
     }],
     source: product.nutritionEstimated ? 'name' : 'barcode',
     barcode: product.barcode,

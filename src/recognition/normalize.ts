@@ -5,8 +5,11 @@ import { normalizeBarcode } from '../products/barcode.ts';
 import { toTrimmedString } from '../utils/text.ts';
 import type { FoodItem, NutritionSource, Recognition } from './types.ts';
 
+// Без явного упоминания количества волокон в тексте принимаем их только с этикетки.
+const FIBER_AMOUNT = /(?:клетчатк[аиу]|пищев(?:ые\s+волокна|ых\s+волокон)|fib(?:er|re))\s*[:–—-]?\s*\d|\d\s*(?:г(?:рамм(?:ов|а)?|р)?|g)\s*(?:клетчатки|пищевых\s+волокон|fib(?:er|re))/iu;
+
 /** Бросает ошибку, если форма совсем не та. source и barcode от модели имеют смысл только с фото. */
-export function normalizeRecognition(raw: unknown, hasImage = false): Recognition & { incomplete?: true } {
+export function normalizeRecognition(raw: unknown, hasImage = false, text = ''): Recognition & { incomplete?: true } {
   const unexpectedShape = () => new Error('DeepSeek вернул JSON неожиданной формы');
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw unexpectedShape();
   const response = raw as Record<string, unknown>;
@@ -24,12 +27,14 @@ export function normalizeRecognition(raw: unknown, hasImage = false): Recognitio
     throw unexpectedShape();
   }
 
+  const canReadFiber = (hasImage && response.source === 'label') || FIBER_AMOUNT.test(text);
   const food: FoodItem[] = [];
   for (const rawItem of rawItems) {
     if (rawItem === null || typeof rawItem !== 'object') continue;
     const fields = rawItem as Record<string, unknown>;
     const name = toTrimmedString(fields.name);
     if (!name) continue;
+    const fiber = canReadFiber ? nutrientValue(fields.fiber, 'g') : null;
     food.push({
       name,
       amount: typeof fields.amount === 'number' ? String(fields.amount) : toTrimmedString(fields.amount),
@@ -37,6 +42,7 @@ export function normalizeRecognition(raw: unknown, hasImage = false): Recognitio
       protein: nutrientValue(fields.protein, 'g'),
       fat: nutrientValue(fields.fat, 'g'),
       carbs: nutrientValue(fields.carbs, 'g'),
+      ...(fiber !== null && { fiber }),
     });
   }
 

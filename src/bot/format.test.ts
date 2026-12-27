@@ -65,7 +65,7 @@ test('formatSourceNote с товаром: Роскачество всегда с
 test('formatRemovedEntry: текст без кавычек; опустевший день — «записей больше нет»', () => {
   const removed = { id: 1, day: '2026-10-19', createdAt: '2026-10-19T09:05:00Z', timeZone: null, text: 'йогурт «Чудо»' };
   const empty = { day: '2026-10-19', kcal: 0, protein: 0, fat: 0, carbs: 0, foodCount: 0,
-    proteinKnown: 0, fatKnown: 0, carbsKnown: 0 };
+    kcalKnown: 0, proteinKnown: 0, fatKnown: 0, carbsKnown: 0, fiber: 0, fiberKnown: 0 };
   assert.equal(formatRemovedEntry(removed, empty), '↩️ Удалил запись от пн, 19.10 12:05:\nйогурт «Чудо»\n\nЗа пн, 19.10 записей больше нет.');
   assert.match(formatRemovedEntry(removed, { ...empty, kcal: 300, foodCount: 2 }), /Итого за пн, 19\.10: 300 ккал/);
 });

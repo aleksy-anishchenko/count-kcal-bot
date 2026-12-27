@@ -7,6 +7,17 @@ import { cacheProduct, getCachedProduct, saveNutritionEstimate } from './product
 
 after(() => closeDb());
 
+test('клетчатка: кэш различает неизвестно и 0, обновление оценки не подменяет значение источника', () => {
+  const product = { ...yogurt, barcode: '6', kcal100: null, fiber100: 2.3 };
+  cacheProduct(product);
+  saveNutritionEstimate({ ...product, kcal100: 80, fiber100: 5, nutritionEstimated: true });
+  assert.equal(getCachedProduct('6')?.product.fiber100, 2.3);
+  cacheProduct({ ...product, fiber100: 0 });
+  assert.equal(getCachedProduct('6')?.product.fiber100, 0);
+  cacheProduct({ ...product, fiber100: null });
+  assert.equal(getCachedProduct('6')?.product.fiber100, undefined);
+});
+
 test('кэш сохраняет единицу измерения и защищает данные производителя от запоздалой оценки', () => {
   const drink = { ...yogurt, barcode: '3', basisUnit: 'ml' as const, quantity: '250 мл' };
   cacheProduct(drink);

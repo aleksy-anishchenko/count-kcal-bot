@@ -11,6 +11,7 @@ import 'vant/es/popup/index.css'
 import 'vant/es/dialog/index.css'
 import 'vant/es/toast/index.css'
 import './theme.css'
+import './diary.css'
 import { installTheme } from './theme'
 import Onboarding from './pages/Onboarding.vue'
 

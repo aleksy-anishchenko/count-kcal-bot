@@ -14,6 +14,7 @@ export type Product = {
   protein100: number | null;
   fat100: number | null;
   carbs100: number | null;
+  fiber100?: number | null;
   /** true — kcal100…carbs100 оценила нейросеть, в базе чисел не было. */
   nutritionEstimated: boolean;
   origin: ProductOrigin;

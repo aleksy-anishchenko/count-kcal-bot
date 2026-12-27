@@ -14,19 +14,19 @@ type ProductRow = Omit<Product, 'nutritionEstimated' | 'basisUnit' | 'servingSiz
 
 const queries = {
   selectProduct: db.prepare(`
-    SELECT barcode, name, quantity, serving_size AS servingSize, composition, kcal100, protein100, fat100, carbs100,
+    SELECT barcode, name, quantity, serving_size AS servingSize, composition, kcal100, protein100, fat100, carbs100, fiber100,
            basis_unit AS basisUnit, nutrition_estimated AS nutritionEstimated, origin, link, fetched_at AS fetchedAt
     FROM products WHERE barcode = ?
   `),
   upsertProduct: db.prepare(`
     INSERT INTO products
-      (barcode, name, quantity, serving_size, composition, kcal100, protein100, fat100, carbs100,
+      (barcode, name, quantity, serving_size, composition, kcal100, protein100, fat100, carbs100, fiber100,
        basis_unit, nutrition_estimated, origin, link, fetched_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(barcode) DO UPDATE SET
       name = excluded.name, quantity = excluded.quantity, serving_size = excluded.serving_size,
       composition = excluded.composition, kcal100 = excluded.kcal100, protein100 = excluded.protein100,
-      fat100 = excluded.fat100, carbs100 = excluded.carbs100, basis_unit = excluded.basis_unit,
+      fat100 = excluded.fat100, carbs100 = excluded.carbs100, fiber100 = excluded.fiber100, basis_unit = excluded.basis_unit,
       nutrition_estimated = excluded.nutrition_estimated, origin = excluded.origin,
       link = excluded.link, fetched_at = excluded.fetched_at
     WHERE excluded.fetched_at >= products.fetched_at
@@ -43,9 +43,12 @@ const queries = {
 export function getCachedProduct(barcode: string): CachedProduct | null {
   const row = queries.selectProduct.get(barcode) as ProductRow | undefined;
   if (!row) return null;
-  const { fetchedAt, nutritionEstimated, basisUnit, servingSize, ...product } = row;
+  const { fetchedAt, nutritionEstimated, basisUnit, servingSize, fiber100, ...product } = row;
   return {
-    product: { ...product, ...(basisUnit && { basisUnit }), ...(servingSize && { servingSize }), nutritionEstimated: nutritionEstimated === 1 },
+    product: {
+      ...product, ...(basisUnit && { basisUnit }), ...(servingSize && { servingSize }),
+      ...(fiber100 != null && { fiber100 }), nutritionEstimated: nutritionEstimated === 1,
+    },
     fetchedAt: new Date(fetchedAt),
   };
 }
@@ -53,7 +56,7 @@ export function getCachedProduct(barcode: string): CachedProduct | null {
 export function cacheProduct(product: Product, fetchedAt: Date = new Date()): void {
   queries.upsertProduct.run(
     product.barcode, product.name, product.quantity, product.servingSize ?? null, product.composition,
-    product.kcal100, product.protein100, product.fat100, product.carbs100,
+    product.kcal100, product.protein100, product.fat100, product.carbs100, product.fiber100 ?? null,
     product.basisUnit ?? null, product.nutritionEstimated ? 1 : 0, product.origin, product.link, fetchedAt.toISOString(),
   );
 }

@@ -19,16 +19,20 @@ export type EntryRow = {
 export type DaySummary = {
   day: string;
   kcal: number;
+  kcalKnown: number;
   protein: number | null;
   fat: number | null;
   carbs: number | null;
+  fiber: number | null;
   proteinKnown: number;
   fatKnown: number;
   carbsKnown: number;
+  fiberKnown: number;
   foodCount: number;
 };
 
 const ENTRY_COLUMNS = 'id, day, created_at AS createdAt, time_zone AS timeZone, text';
+const FOOD_COLUMNS = 'f.id, f.name, f.amount, f.kcal, f.protein, f.fat, f.carbs, f.fiber';
 
 const queries = {
   processed: db.prepare('SELECT 1 FROM processed_actions WHERE user_id = ? AND action_key = ?'),
@@ -38,23 +42,31 @@ const queries = {
   `),
   insertEntry: db.prepare('INSERT INTO entries (user_id, day, created_at, time_zone, text) VALUES (?, ?, ?, ?, ?)'),
   insertFood: db.prepare(
-    `INSERT INTO food (entry_id, name, amount, kcal, protein, fat, carbs, source_details)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO food (entry_id, name, amount, kcal, protein, fat, carbs, fiber, source_details)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ),
 
   selectFoodOfDay: db.prepare(`
-    SELECT f.id, f.name, f.amount, f.kcal, f.protein, f.fat, f.carbs, f.source_details AS sourceDetails
+    SELECT ${FOOD_COLUMNS}, f.source_details AS sourceDetails
     FROM food f JOIN entries e ON e.id = f.entry_id
     WHERE e.user_id = ? AND e.day = ?
     ORDER BY f.id
   `),
 
+  selectEntriesOfDay: db.prepare(`
+    SELECT e.id AS entryId, e.created_at AS createdAt, e.time_zone AS timeZone, ${FOOD_COLUMNS}
+    FROM entries e JOIN food f ON f.entry_id = e.id
+    WHERE e.user_id = ? AND e.day = ?
+    ORDER BY e.created_at DESC, e.id DESC, f.id
+  `),
+
   selectTotalsByDay: db.prepare(`
     SELECT e.day,
-           COALESCE(SUM(f.kcal), 0) AS kcal,
+           COALESCE(SUM(f.kcal), 0) AS kcal, COUNT(f.kcal) AS kcalKnown,
            SUM(f.protein) AS protein, COUNT(f.protein) AS proteinKnown,
            SUM(f.fat)     AS fat,     COUNT(f.fat)     AS fatKnown,
            SUM(f.carbs)   AS carbs,   COUNT(f.carbs)   AS carbsKnown,
+           SUM(f.fiber)   AS fiber,   COUNT(f.fiber)   AS fiberKnown,
            COUNT(*)       AS foodCount
     FROM food f JOIN entries e ON e.id = f.entry_id
     WHERE e.user_id = ? AND e.day BETWEEN ? AND ?
@@ -120,7 +132,7 @@ export function addEntry(
       if (item.kcal === null || !Number.isFinite(item.kcal) || item.kcal < 0) {
         throw new Error('Некорректная калорийность блюда');
       }
-      queries.insertFood.run(id, item.name, item.amount, item.kcal, item.protein, item.fat, item.carbs,
+      queries.insertFood.run(id, item.name, item.amount, item.kcal, item.protein, item.fat, item.carbs, item.fiber ?? null,
         item.details ? JSON.stringify(item.details) : null);
     }
     return { id, day };
@@ -133,9 +145,28 @@ export function cancelDraft(userId: number, key: string, draft: DraftRef): void 
 
 export function getDayFood(userId: number, day: string): FoodRow[] {
   const rows = queries.selectFoodOfDay.all(userId, day) as (Omit<FoodRow, 'details'> & { sourceDetails: string | null })[];
-  return rows.map(({ sourceDetails, ...row }) => sourceDetails
-    ? { ...row, details: JSON.parse(sourceDetails) as FoodItem['details'] }
-    : row);
+  return rows.map(({ sourceDetails, ...row }) => {
+    if (row.fiber === null) delete row.fiber;
+    return sourceDetails ? { ...row, details: JSON.parse(sourceDetails) as FoodItem['details'] } : row;
+  });
+}
+
+type DiaryFood = Omit<FoodRow, 'details'>;
+type DiaryEntry = Pick<EntryRow, 'id' | 'createdAt' | 'timeZone'> & { food: DiaryFood[] };
+
+/** Для Mini App не читаем текст сообщения и исходные карточки блюд. */
+export function getDayEntries(userId: number, day: string): DiaryEntry[] {
+  const rows = queries.selectEntriesOfDay.all(userId, day) as (
+    DiaryFood & { entryId: number; createdAt: string; timeZone: string | null }
+  )[];
+  const entries: DiaryEntry[] = [];
+  for (const { entryId, createdAt, timeZone, ...item } of rows) {
+    if (item.fiber === null) delete item.fiber;
+    const last = entries.at(-1);
+    if (last?.id === entryId) last.food.push(item);
+    else entries.push({ id: entryId, createdAt, timeZone, food: [item] });
+  }
+  return entries;
 }
 
 /**
@@ -146,14 +177,14 @@ export function getDaySummaries(userId: number, days: string[]): DaySummary[] {
   const from = days[0];
   const to = days[days.length - 1];
 
-  // SUM от одних NULL даёт NULL. Сохраняем его для неизвестных БЖУ.
+  // SUM от одних NULL даёт NULL. Сохраняем его для неизвестных БЖУ и клетчатки.
   const totalsByDay = new Map(
     (queries.selectTotalsByDay.all(userId, from, to) as DaySummary[]).map((row) => [row.day, row]),
   );
 
   return days.map((day) => totalsByDay.get(day) ?? {
-    day, kcal: 0, protein: 0, fat: 0, carbs: 0, foodCount: 0,
-    proteinKnown: 0, fatKnown: 0, carbsKnown: 0,
+    day, kcal: 0, protein: 0, fat: 0, carbs: 0, fiber: 0, foodCount: 0,
+    kcalKnown: 0, proteinKnown: 0, fatKnown: 0, carbsKnown: 0, fiberKnown: 0,
   });
 }
 

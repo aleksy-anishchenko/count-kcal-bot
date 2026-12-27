@@ -4,8 +4,28 @@ if (process.env.DB_PATH !== ':memory:' || process.env.BOT_TOKEN !== 'test-token'
   throw new Error('Для тестового сервера нужны настройки из scripts/setup-tests.ts')
 }
 const { createMiniAppServer } = await import('../../src/http/app.ts')
+const { addEntry } = await import('../../src/db/entries.ts')
+const { saveUserTimeZone } = await import('../../src/db/profiles.ts')
+const { dayKey, lastDays } = await import('../../src/utils/days.ts')
+
+// 102 начинает с пустым дневником. У 103 два сообщения за сегодня, в первом два блюда.
+// 104 меняет видимость показателей, 105 записывает шаги.
+const zone = 'Europe/Moscow'
+const [yesterday, today] = lastDays(2, dayKey(new Date(), zone))
+saveUserTimeZone(103, zone)
+addEntry(103, 'Борщ', [
+  { name: 'Борщ', amount: '350 г', kcal: 310, protein: 15, fat: 14, carbs: 31 },
+], new Date(yesterday + 'T13:00:00+03:00'), 'lunch')
+addEntry(103, 'Овсянка и банан', [
+  { name: 'Овсянка', amount: '250 г', kcal: 260, protein: 8, fat: 8, carbs: 39, fiber: 5 },
+  { name: 'Банан', amount: '100 г', kcal: 90, protein: 1, fat: 0, carbs: 22 },
+], new Date(today + 'T08:15:00+03:00'), 'breakfast')
+addEntry(103, 'Кефир', [
+  { name: 'Кефир', amount: '200 мл', kcal: 110, protein: 6, fat: null, carbs: 8 },
+], new Date(today + 'T10:30:00+03:00'), 'snack')
+
 const server = createMiniAppServer({
   botUsername: 'KcalDiaryBot', botToken: 'test-token', dist: resolve('dist'),
-  policy: { ownerId: 101, allowedUserIds: [102], miniAppUrl: 'http://127.0.0.1:13082' },
+  policy: { ownerId: 101, allowedUserIds: [102, 103, 104, 105], miniAppUrl: 'http://127.0.0.1:13082' },
 })
 await server.listen({ host: '127.0.0.1', port: 13082 })
