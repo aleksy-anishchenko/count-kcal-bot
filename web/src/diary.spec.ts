@@ -4,7 +4,7 @@ import { calories, dailyProgress, dateLabel, entryTotal, goalProgress, goalsSumm
 
 function day(kcal: number, foodCount = 1, kcalKnown = foodCount): Day {
   return {
-    day: '2026-12-27', kcal, foodCount, kcalKnown, fiber: null, fiberKnown: 0,
+    day: '2026-12-27', goal: null, kcal, foodCount, kcalKnown, fiber: null, fiberKnown: 0,
     protein: null, fat: null, carbs: null, proteinKnown: 0, fatKnown: 0, carbsKnown: 0,
   }
 }

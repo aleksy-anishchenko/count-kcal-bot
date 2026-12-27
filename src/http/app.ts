@@ -5,10 +5,15 @@ import { hasAccess, type AccessPolicy } from '../access.ts';
 import { getDayEntries, getDaySummaries } from '../db/entries.ts';
 import { acceptInvite, createInvite, listInvites, pendingInvite, previewInvite, revokeInvite } from '../db/invites.ts';
 import {
-  claimLogin, getUserProfile, isTimeZone, metrics, profileTimeZone, saveGoals, saveUserTimeZone, saveVisibility,
-  type DiaryGoals, type GoalUpdate, type MacroGoals, type Visibility,
+  changeSetup, getAnswers, getPlan, goalsForDays, recentWeights, saveGoals, saveTarget, saveWeight,
+  type PlanError, type PlanOptions,
+} from '../db/plans.ts';
+import {
+  claimLogin, getUserProfile, isTimeZone, metrics, profileTimeZone, saveUserTimeZone, saveVisibility,
+  type DiaryGoals, type GoalUpdate, type MacroGoals, type VisibilityUpdate,
 } from '../db/profiles.ts';
 import { getDaySteps, saveDaySteps } from '../db/steps.ts';
+import { isAnswers } from '../planning.ts';
 import { dayKey, formatTime, isDayKey, lastDays } from '../utils/days.ts';
 import { MAX_AGE_SECONDS, verifyTelegramInitData } from './telegram.ts';
 
@@ -33,7 +38,7 @@ function isMacroGoals(value: unknown): value is MacroGoals {
     && 'carbs' in value && isGoal(value.carbs, 9_999);
 }
 
-type GoalBody = Partial<Record<keyof DiaryGoals, unknown>>;
+type GoalBody = Partial<Record<keyof DiaryGoals | keyof PlanOptions, unknown>>;
 
 function parseGoals({ goal, macroGoals, fiberGoal, stepsGoal }: GoalBody): GoalUpdate | null {
   if (!isGoal(goal, 99_999)) return null;
@@ -44,10 +49,35 @@ function parseGoals({ goal, macroGoals, fiberGoal, stepsGoal }: GoalBody): GoalU
   return { goal, macroGoals, fiberGoal, stepsGoal };
 }
 
-function isVisibility(value: unknown): value is Visibility {
-  return value !== null && typeof value === 'object' && Object.keys(value).length === metrics.length
+function isVisibility(value: unknown): value is VisibilityUpdate {
+  return value !== null && typeof value === 'object'
+    && Object.keys(value).length === metrics.length + Number(Object.hasOwn(value, 'weight'))
     && metrics.every(key => Object.hasOwn(value, key))
     && Object.values(value).every(flag => typeof flag === 'boolean');
+}
+
+function isRevision(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isWeight(value: unknown): value is number {
+  return typeof value === 'number' && value >= 1_000 && value <= 999_990 && value % 10 === 0;
+}
+
+// Старый клиент присылает только цели. Для любых новых полей нужны и ревизия, и дата.
+function planOptions(body: GoalBody): PlanOptions | null | undefined {
+  const { revision, effectiveDay, answers, initialWeightG, targetG } = body;
+  if ([revision, effectiveDay, answers, initialWeightG, targetG].every(v => v === undefined)) return undefined;
+  if (!isRevision(revision) || !isDayKey(effectiveDay)) return null;
+  if (answers !== undefined && answers !== null && !isAnswers(answers)) return null;
+  if (initialWeightG !== undefined && !isWeight(initialWeightG)) return null;
+  if (targetG !== undefined && targetG !== null && !isWeight(targetG)) return null;
+  return { revision, effectiveDay, answers, initialWeightG, targetG };
+}
+
+function planResponse(reply: FastifyReply, error: PlanError | undefined, result: object = { ok: true }) {
+  if (!error) return result;
+  return reply.code(error === 'changed' ? 409 : error === 'private' ? 403 : 400).send({ error });
 }
 
 // Браузер держит случайный ключ в памяти только до закрытия страницы.
@@ -152,21 +182,71 @@ export function createMiniAppServer({ botUsername, botToken, policy, dist, hasMa
     const { day = today } = body ?? {};
     if (!isDayKey(day) || day > today) return reply.code(400).send({ error: 'day' });
 
-    const days = getDaySummaries(session.id, lastDays(7, day));
+    const dates = lastDays(7, day);
+    const history = goalsForDays(session.id, dates, today, profile);
+    const days = getDaySummaries(session.id, dates).map((summary, i) => ({ ...summary, goal: history[i]?.goal ?? null }));
+    const plan = getPlan(session.id, day, today);
     const entries = getDayEntries(session.id, day).map(({ id, createdAt, timeZone, food }) => ({
       id, time: formatTime(new Date(createdAt), timeZone ?? undefined), food,
     }));
     const steps = getDaySteps(session.id, day);
-    return { today, timeZone, goal, macroGoals, fiberGoal, stepsGoal, visible, steps, days, entries };
+    return { today, timeZone, goal, macroGoals, fiberGoal, stepsGoal, visible, steps, days, entries,
+      dayGoals: history.at(-1), plan };
   });
 
   app.post<{ Body: GoalBody }>('/api/diary/goal', (request, reply) => {
     const session = memberSession(request, reply);
     if (!session) return reply;
     const update = parseGoals(request.body ?? {});
-    if (!update) return reply.code(400).send({ error: 'goal' });
-    if (!saveGoals(session.id, update)) return reply.code(403).send({ error: 'private' });
-    return update;
+    const options = planOptions(request.body ?? {});
+    if (!update || options === null) return reply.code(400).send({ error: 'goal' });
+    return planResponse(reply, saveGoals(session.id, update, options), update);
+  });
+
+  app.post<{ Body: { action?: unknown; revision?: unknown } }>('/api/diary/setup', (request, reply) => {
+    const session = memberSession(request, reply);
+    if (!session) return reply;
+    const { action, revision } = request.body ?? {};
+    if (!isRevision(revision) || (action !== 'skip' && action !== 'forget' && action !== 'dismiss')) {
+      return reply.code(400).send({ error: 'setup' });
+    }
+    return planResponse(reply, changeSetup(session.id, revision, action));
+  });
+
+  app.post('/api/diary/answers', (request, reply) => {
+    const session = memberSession(request, reply);
+    if (!session) return reply;
+    return { answers: getAnswers(session.id) };
+  });
+
+  app.post('/api/diary/weights', (request, reply) => {
+    const session = memberSession(request, reply);
+    if (!session) return reply;
+    const zone = profileTimeZone(session.id);
+    if (!zone) return reply.code(403).send({ error: 'private' });
+    return { entries: recentWeights(session.id, dayKey(new Date(), zone)) };
+  });
+
+  type WeightBody = { day?: unknown; weightG?: unknown; revision?: unknown };
+  app.post<{ Body: WeightBody }>('/api/diary/weight', (request, reply) => {
+    const session = memberSession(request, reply);
+    if (!session) return reply;
+    const { revision, day, weightG } = request.body ?? {};
+    if (!isDayKey(day)) return reply.code(400).send({ error: 'day' });
+    if (!isRevision(revision) || (weightG !== null && !isWeight(weightG))) {
+      return reply.code(400).send({ error: 'weight' });
+    }
+    return planResponse(reply, saveWeight(session.id, revision, day, weightG));
+  });
+
+  app.post<{ Body: { revision?: unknown; targetG?: unknown } }>('/api/diary/weight-target', (request, reply) => {
+    const session = memberSession(request, reply);
+    if (!session) return reply;
+    const { revision, targetG } = request.body ?? {};
+    if (!isRevision(revision) || (targetG !== null && !isWeight(targetG))) {
+      return reply.code(400).send({ error: 'weight' });
+    }
+    return planResponse(reply, saveTarget(session.id, revision, targetG));
   });
 
   app.post<{ Body: { visible?: unknown } }>('/api/diary/visibility', (request, reply) => {

@@ -9,7 +9,9 @@ const props = defineProps<{ day: Day; diary: Diary }>()
 defineEmits<{ steps: [] }>()
 const history = computed(() => props.day.day !== props.diary.today)
 const visible = computed(() => props.diary.visible)
-const goal = computed(() => props.diary.goal)
+const targets = computed(() => props.diary.dayGoals)
+const noRecords = computed(() => history.value && !props.day.foodCount)
+const goal = computed(() => targets.value?.goal ?? null)
 
 const macros = [
   { name: 'Белки', value: 'protein', known: 'proteinKnown', icon: Drumstick },
@@ -19,16 +21,16 @@ const macros = [
 const nutrients = computed(() => macros.filter(n => visible.value[n.value]).map(n => {
   const value = props.day[n.value]
   const incomplete = props.day[n.known] < props.day.foodCount
-  const target = history.value ? null : props.diary.macroGoals[n.value]
+  const target = noRecords.value ? null : targets.value?.macroGoals[n.value] ?? null
   const progress = incomplete ? null : goalProgress(value, target)
   return { ...n, amount: value, incomplete, target, progress }
 }))
 const partial = computed(() => nutrients.value.some(n => n.incomplete))
 const hasTargets = computed(() => nutrients.value.some(n => n.target))
-const progress = computed(() => history.value ? null : dailyProgress(props.day, goal.value))
+const progress = computed(() => noRecords.value ? null : dailyProgress(props.day, goal.value))
 const partialFiber = computed(() => props.day.fiberKnown < props.day.foodCount)
-const fiberProgress = computed(() => history.value || partialFiber.value ? null : goalProgress(props.day.fiber, props.diary.fiberGoal))
-const stepsProgress = computed(() => history.value ? null : goalProgress(props.diary.steps, props.diary.stepsGoal))
+const fiberProgress = computed(() => noRecords.value || partialFiber.value ? null : goalProgress(props.day.fiber, targets.value?.fiberGoal ?? null))
+const stepsProgress = computed(() => goalProgress(props.diary.steps, targets.value?.stepsGoal ?? null))
 </script>
 
 <template>
@@ -44,7 +46,8 @@ const stepsProgress = computed(() => history.value ? null : goalProgress(props.d
           {{ quantity(calories(day)) }} <span>ккал</span>
         </div>
         <template v-if="progress">
-          <p v-if="progress.left === 0">Цель достигнута</p>
+          <p v-if="history">За весь день</p>
+          <p v-else-if="progress.left === 0">Цель достигнута</p>
           <p v-else>{{ progress.left > 0 ? 'Осталось' : 'Сверх цели' }} <b>{{ quantity(Math.abs(progress.left)) }} ккал</b></p>
         </template>
         <p v-else-if="!history && !goal">Цели задаются в профиле</p>
@@ -73,11 +76,11 @@ const stepsProgress = computed(() => history.value ? null : goalProgress(props.d
           {{ quantity(n.amount) }}<sup v-if="n.incomplete && n.amount !== null">*</sup>
           <span v-if="n.progress"> / {{ quantity(n.target) }} г</span><span v-else-if="n.amount !== null"> г</span>
         </strong>
-        <small v-if="n.progress">
+        <small v-if="n.progress && !history">
           <template v-if="!n.progress.left">Цель достигнута</template>
           <template v-else>{{ n.progress.left > 0 ? 'Осталось' : 'Сверх цели' }} {{ quantity(Math.abs(n.progress.left)) }} г</template>
         </small>
-        <small v-else-if="hasTargets">{{ n.incomplete ? 'Мало данных' : 'Без цели' }}</small>
+        <small v-else-if="!n.progress && hasTargets">{{ n.incomplete ? 'Мало данных' : 'Без цели' }}</small>
       </div>
     </div>
     <div v-if="partial || (visible.kcal && !complete(day))" class="unknown">
@@ -92,7 +95,7 @@ const stepsProgress = computed(() => history.value ? null : goalProgress(props.d
         <div :style="{ width: Math.min(100, fiberProgress.percent) + '%' }"></div>
       </div>
       <strong v-if="day.fiber !== null">
-        {{ quantity(day.fiber) }}<span><template v-if="fiberProgress"> / {{ quantity(diary.fiberGoal) }}</template> г</span>
+        {{ quantity(day.fiber) }}<span><template v-if="fiberProgress"> / {{ quantity(targets?.fiberGoal ?? null) }}</template> г</span>
       </strong>
       <small v-if="partialFiber">{{ day.fiberKnown ? 'По ' + day.fiberKnown + ' из ' + day.foodCount + ' блюд' : 'Нет данных' }}</small>
     </article>
@@ -102,7 +105,7 @@ const stepsProgress = computed(() => history.value ? null : goalProgress(props.d
         <span :style="{ width: Math.min(100, stepsProgress.percent) + '%' }"></span>
       </span>
       <strong id="steps-value" v-if="diary.steps !== null">
-        {{ quantity(diary.steps) }}<span v-if="stepsProgress"> / {{ quantity(diary.stepsGoal) }}</span>
+        {{ quantity(diary.steps) }}<span v-if="stepsProgress"> / {{ quantity(targets?.stepsGoal ?? null) }}</span>
       </strong>
       <span id="steps-value" v-else class="enter-steps">Ввести шаги</span>
     </button>

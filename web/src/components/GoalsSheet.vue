@@ -7,19 +7,21 @@ import { quantity } from '../diary'
 import Sheet from './Sheet.vue'
 
 const open = defineModel<boolean>({ required: true })
-const props = defineProps<{ goals: Goals; saving: boolean; error: string }>()
+const props = defineProps<{ goals: Goals; original: Goals; saving: boolean; error: string }>()
 const emit = defineEmits<{ save: [goals: Goals] }>()
 const values = ref({ kcal: '', protein: '', fat: '', carbs: '', fiber: '', steps: '' })
 const invalid = ref('')
-const saved = computed(() => ({
-  kcal: props.goals.goal, ...props.goals.macroGoals, fiber: props.goals.fiberGoal, steps: props.goals.stepsGoal,
-}))
+function fields(goals: Goals) {
+  return { kcal: goals.goal, ...goals.macroGoals, fiber: goals.fiberGoal, steps: goals.stepsGoal }
+}
+const saved = computed(() => fields(props.original))
 const hasGoals = computed(() => Object.values(saved.value).some(v => v !== null))
 
 // Обновление дневника в фоне не должно заменять ввод пользователя.
 watch(open, visible => {
   if (!visible) return
-  for (const { key } of metrics) values.value[key] = saved.value[key]?.toString() ?? ''
+  const initial = fields(props.goals)
+  for (const { key } of metrics) values.value[key] = initial[key]?.toString() ?? ''
   invalid.value = ''
 })
 
@@ -51,16 +53,21 @@ function submit(clear = false) {
     <form class="goal-form" @submit.prevent="submit()" @input="invalid = ''">
       <div v-for="field in metrics" :key="field.key" class="goal-field">
         <label :for="'goal-' + field.key">
-          <component :is="field.icon" :size="18" :color="'var(--' + field.key + ')'" aria-hidden="true" />{{ field.name }}
+          <component :is="field.icon" :size="18" :color="'var(--' + field.key + ')'" aria-hidden="true" />
+          <span>{{ field.name }}
+            <small v-if="hasGoals && values[field.key] !== (saved[field.key]?.toString() ?? '')" aria-hidden="true">
+              Сейчас {{ saved[field.key] === null ? '—' : quantity(saved[field.key]) + ' ' + field.unit }}
+            </small>
+          </span>
         </label>
         <div>
-          <input :id="'goal-' + field.key" v-model="values[field.key]" type="text"
+          <input :id="'goal-' + field.key" v-model="values[field.key]" type="text" :aria-label="field.name"
             inputmode="numeric" placeholder="—" autocomplete="off" :disabled="saving" />
           <span>{{ field.unit }}</span>
         </div>
       </div>
       <p v-if="invalid || error" role="alert" class="note">{{ invalid || error }}</p>
-      <p v-else class="note">Заполните только нужные поля. Чтобы убрать цель, очистите поле и сохраните.</p>
+      <p v-else class="note">Цели действуют с сегодняшнего дня. Чтобы убрать цель, очистите поле и сохраните.</p>
       <VanButton native-type="submit" class="primary" round block :loading="saving">Сохранить</VanButton>
       <button v-if="hasGoals" class="text-btn" type="button" :disabled="saving" @click="submit(true)">Убрать все цели</button>
     </form>
@@ -74,7 +81,7 @@ function submit(clear = false) {
 .goal-field > div { width: 43%; max-width: 154px; border-radius: 14px; background: var(--page); padding: 0 12px; }
 .goal-field > div:focus-within { outline: 2px solid var(--accent); }
 .goal-field input { width: 100%; min-width: 0; font-size: 18px; font-weight: 770; padding: 9px 0; text-align: right; outline: none; }
-.goal-field span { color: var(--muted); font-size: 13px; font-weight: 650; }
+.goal-field > div span { color: var(--muted); font-size: 13px; font-weight: 650; }
 .note { font-size: 13px; }
 [role=alert] { color: var(--danger); }
 .text-btn { margin-top: 8px; }

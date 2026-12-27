@@ -1,4 +1,4 @@
-import { Drumstick, Droplet, Flame, Footprints, Leaf, Wheat } from '@lucide/vue'
+import { Drumstick, Droplet, Flame, Footprints, Leaf, Scale, Wheat } from '@lucide/vue'
 import type { Visibility } from './api'
 
 export const metrics = [
@@ -10,8 +10,10 @@ export const metrics = [
   { key: 'steps', name: 'Шаги', icon: Footprints, unit: 'шаг.', max: 999999 },
 ] as const
 
+export const displayedMetrics = [...metrics, { key: 'weight', name: 'Вес', icon: Scale }] as const
+
 export function visibilitySummary(visible: Visibility) {
-  const count = metrics.filter(m => visible[m.key]).length
+  const count = displayedMetrics.filter(m => visible[m.key]).length
   if (!count) return 'Только записи о еде'
-  return count === metrics.length ? 'Показаны все' : 'Показано ' + count + ' из ' + metrics.length
+  return count === displayedMetrics.length ? 'Показаны все' : 'Показано ' + count + ' из ' + displayedMetrics.length
 }

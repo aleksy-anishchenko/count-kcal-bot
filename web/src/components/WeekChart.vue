@@ -6,12 +6,14 @@ import { calories, complete, dateLabel, quantity, weeklyAverage } from '../diary
 
 const props = defineProps<{ days: Day[] }>()
 defineEmits<{ select: [day: string] }>()
-const max = computed(() => Math.max(1, ...props.days.map(d => calories(d) ?? 0)))
+const max = computed(() => Math.max(1, ...props.days.map(d => Math.max(calories(d) ?? 0, d.goal ?? 0))))
+const showTargets = computed(() => props.days.some(d => d.goal))
 const average = computed(() => weeklyAverage(props.days))
 const weekday = (day: string) => dateLabel(day, { weekday: 'short' })
 const total = (day: Day) => !day.foodCount ? 'Нет записей'
   : !day.kcalKnown ? 'Калорийность неизвестна'
-  : (complete(day) ? '' : 'Часть данных · ') + quantity(calories(day)) + ' ккал'
+  : (complete(day) ? '' : 'Часть данных · ') + quantity(calories(day))
+    + (day.goal && complete(day) ? ' из ' + quantity(day.goal) : '') + ' ккал'
 </script>
 
 <template>
@@ -24,10 +26,15 @@ const total = (day: Day) => !day.foodCount ? 'Нет записей'
       <div class="bars">
         <button v-for="d in days" :key="d.day" :aria-label="dateLabel(d.day) + ', ' + total(d)" @click="$emit('select', d.day)">
           <span v-if="d.foodCount">{{ quantity(calories(d)) }}</span>
-          <div :style="{ height: Math.max(3, (calories(d) ?? 0) * 90 / max) + 'px' }" :class="{ missing: !d.foodCount }"></div>
+          <div class="column">
+            <div class="bar" :style="{ height: Math.max(3, (calories(d) ?? 0) * 100 / max) + '%' }"
+              :class="{ missing: !d.foodCount || !d.kcalKnown }"></div>
+            <i v-if="d.goal" :style="{ bottom: d.goal * 100 / max + '%' }"></i>
+          </div>
           <b>{{ weekday(d.day) }}</b>
         </button>
       </div>
+      <small v-if="showTargets" class="legend"><i></i> Цель на каждый день</small>
       <p v-if="average !== null" class="average">В среднем <b>{{ quantity(average) }} ккал</b> в день</p>
       <small>Среднее учитывает только завершённые дни с записями и известной калорийностью.</small>
     </section>
@@ -48,9 +55,14 @@ const total = (day: Day) => !day.foodCount ? 'Нет записей'
 .bars button { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 7px; height: 145px; }
 .bars button span { color: var(--ink); font-size: clamp(9px, 2.8vw, 13px); font-weight: 700; }
 .bars button b { font-size: 12px; text-transform: uppercase; color: var(--subtle); }
-.bars button div { background: color-mix(in srgb, var(--accent) 53%, var(--tint)); width: 60%; max-width: 32px; border-radius: 7px; }
-.bars button:last-child div, .bars button:hover div { background: var(--primary); }
-.bars button div.missing { background: var(--line); }
+.column { position: relative; display: flex; align-items: end; justify-content: center; width: 100%; height: 90px; }
+.bar { background: color-mix(in srgb, var(--accent) 53%, var(--tint)); width: 60%; max-width: 32px; border-radius: 7px; }
+.bars button:last-child .bar, .bars button:hover .bar { background: var(--primary); }
+.bars button .bar.missing { background: var(--line); }
+.column i, .legend i { background: var(--ink); height: 2px; border-radius: 3px; box-shadow: 0 0 0 1px var(--surface); }
+.column i { position: absolute; width: 88%; max-width: 42px; }
+.legend { display: flex; gap: 7px; align-items: center; margin: -6px 0 12px; }
+.legend i { width: 16px; }
 .average { font-size: 17px; margin-bottom: 4px; }
-.day-link { font-size: 13px; display: flex; align-items: center; gap: 6px; color: var(--subtle); text-align: right; }
+.day-link { font-size: 13px; display: flex; align-items: center; gap: 6px; color: var(--subtle); text-align: right; max-width: 60%; }
 </style>

@@ -1,5 +1,6 @@
 :root {
   --kcal: var(--accent);
+  --weight: var(--accent);
   --fiber: #269ad9;
   --steps: #ed627e;
   --protein: #8766ed;

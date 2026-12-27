@@ -3,7 +3,8 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../config.ts';
-import { MIGRATIONS } from './migrations.ts';
+import { dayKey } from '../utils/days.ts';
+import { MIGRATIONS, migrateVersion } from './migrations.ts';
 
 // Страховка и при прямом запуске node --test без предзагрузки настроек из npm test.
 if (process.env.NODE_TEST_CONTEXT && config.dbPath !== ':memory:') {
@@ -44,7 +45,8 @@ function migrate(): void {
   }
   for (let version = current + 1; version <= MIGRATIONS.length; version++) {
     transaction(() => {
-      db.exec(MIGRATIONS[version - 1]);
+      const now = new Date();
+      migrateVersion(db, version, zone => dayKey(now, zone));
       // PRAGMA не принимает `?`; version — наше число, не ввод пользователя.
       db.exec(`PRAGMA user_version = ${version}`);
     });

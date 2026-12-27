@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Loading as VanLoading, showToast } from 'vant'
 import {
   BookOpen, CalendarDays, ChartNoAxesColumn, ChevronLeft, ChevronRight, CircleUserRound, Clock3,
-  Plus, SlidersHorizontal, Target, Utensils,
+  Plus, SlidersHorizontal, Target, Utensils, Calculator,
 } from '@lucide/vue'
-import { api, AppError, type Access, type Diary, type Goals, type Visibility } from '../api'
+import { api, type Access, type Diary, type PlanUpdate, type Visibility, type TargetUpdate, type WeightUpdate } from '../api'
+import type { Answers } from '../planning'
+import { useDiary } from '../useDiary'
 import { visibilitySummary } from '../metrics'
 import { city } from '../cities'
 import { dateLabel, goalsSummary, shiftDay } from '../diary'
@@ -14,7 +16,8 @@ import DayCard from '../components/DayCard.vue'
 import MealList from '../components/MealList.vue'
 import OwnerInvites from '../components/OwnerInvites.vue'
 import WeekChart from '../components/WeekChart.vue'
-import GoalsSheet from '../components/GoalsSheet.vue'
+import GoalWizard from '../components/GoalWizard.vue'
+import WeightPanel from '../components/WeightPanel.vue'
 import StepsSheet from '../components/StepsSheet.vue'
 import VisibilitySheet from '../components/VisibilitySheet.vue'
 import ThemePicker from '../components/ThemePicker.vue'
@@ -28,47 +31,54 @@ const tabs = [
 ] as const
 type Tab = typeof tabs[number]['name']
 const tab = ref<Tab>('Дневник')
-const data = ref<Diary>()
 const chosen = ref<string>()
+const section = ref<'Питание' | 'Вес'>('Питание')
+const showWeights = computed(() => tab.value === 'Статистика' && section.value === 'Вес')
+const { session } = props.access
+const { data, busy, saving, failed, saveError, weights, weightsError, load, loadWeights, save, lostAccess } =
+  useDiary(session, chosen, showWeights, reason => emit('denied', reason))
 const day = computed(() => data.value?.days.at(-1))
 const isToday = computed(() => day.value ? day.value.day === data.value?.today : !chosen.value)
-const busy = ref(false)
-const failed = ref(false)
-const sheet = ref<'goals' | 'visibility' | 'steps'>()
+const sheet = ref<'visibility' | 'steps'>()
 const confirmOpen = ref(false)
-const saveError = ref('')
-const saving = ref(false)
+const wizard = shallowRef<{ snapshot: Diary; first: boolean; answers: Answers | null }>()
+const form = ref<InstanceType<typeof GoalWizard>>()
+const weightPanel = ref<InstanceType<typeof WeightPanel>>()
+const weightOpen = ref(false)
+const opening = ref(false)
 const now = ref(new Date())
 const time = computed(() => now.value.toLocaleTimeString('ru-RU', {
   timeZone: data.value?.timeZone, hour: '2-digit', minute: '2-digit',
 }))
-let requestId = 0
+// Открываем анкету при первом успешном чтении. Автообновление не трогает черновик.
+let initial = true
+watch(data, diary => {
+  if (!initial || !diary) return
+  initial = false
+  if (diary.plan.setup === 'new') wizard.value = { snapshot: diary, first: true, answers: null }
+})
 
-function denied(e: unknown) {
-  if (!(e instanceof AppError) || (e.message !== 'auth' && e.message !== 'private')) return false
-  data.value = undefined
-  emit('denied', e.message)
-  return true
-}
-
-async function load() {
-  const request = ++requestId
-  busy.value = true
-  failed.value = false
+async function openGoals() {
+  const snapshot = data.value
+  if (!snapshot || opening.value || saving.value) return
+  opening.value = true
+  saveError.value = ''
   try {
-    const next = await api.diary(props.access.session, chosen.value)
-    if (request === requestId) data.value = next
+    const answers = snapshot.plan.hasAnswers ? (await api.answers(session)).answers : null
+    if (opening.value) wizard.value = { snapshot, first: false, answers }
   } catch (e) {
-    if (request === requestId && !denied(e)) failed.value = true
+    if (!lostAccess(e)) showToast('Не удалось загрузить анкету. Попробуйте ещё раз.')
   } finally {
-    if (request === requestId) busy.value = false
+    opening.value = false
   }
 }
 
 function navigate(to: Tab, date?: string) {
+  if (saving.value || opening.value || wizard.value) return
   const target = to === 'Дневник' && date && date !== data.value?.today ? date : undefined
   const changeDay = target !== chosen.value
   tab.value = to
+  saveError.value = ''
   chosen.value = target
   window.scrollTo(0, 0)
   if (changeDay || failed.value) {
@@ -88,49 +98,50 @@ function edit(item: typeof sheet.value) {
   sheet.value = item
 }
 
-async function save(update: () => Promise<Partial<Diary>>, message: string) {
-  if (saving.value || !data.value) return
-  saving.value = true
-  ++requestId
-  busy.value = false
+function closeGoals() {
+  wizard.value = undefined
   saveError.value = ''
-  try {
-    const changes = await update()
-    if (data.value) Object.assign(data.value, changes)
-    sheet.value = undefined
-    showToast(message)
-  } catch (e) {
-    if (!denied(e)) saveError.value = 'Не удалось сохранить. Попробуйте ещё раз.'
-  } finally { saving.value = false }
 }
-
-function saveGoal(goals: Goals) {
-  return save(() => api.goal(props.access.session, goals), 'Цели сохранены')
+async function setup(action: 'skip' | 'forget' | 'dismiss') {
+  // После конфликта на втором устройстве анкета может быть уже пройдена.
+  if (action === 'skip' && data.value && data.value.plan.setup !== 'new') return closeGoals()
+  const revision = action === 'forget' ? wizard.value?.snapshot.plan.revision : data.value?.plan.revision
+  if (revision === undefined) return
+  const success = await save(() => api.setup(session, action, revision), action === 'forget' ? 'Анкета удалена' : '')
+  if (success || (wizard.value?.first && data.value && data.value.plan.setup !== 'new')) closeGoals()
+  else if (action === 'dismiss') showToast(saveError.value)
 }
-function saveVisibility(visible: Visibility) {
-  return save(() => api.visibility(props.access.session, visible), 'Настройки сохранены')
+async function saveGoal(goals: PlanUpdate) {
+  if (await save(() => api.goal(session, goals), 'Цели сохранены')) closeGoals()
 }
-function saveSteps(date: string, value: number | null) {
-  return save(async () => {
-    const result = await api.steps(props.access.session, date, value)
-    return day.value?.day === result.day ? { steps: result.steps } : {}
-  }, value === null ? 'Запись о шагах убрана' : 'Шаги сохранены')
+async function saveWeight(value: WeightUpdate | TargetUpdate) {
+  const write = () => 'day' in value ? api.weight(session, value) : api.target(session, value)
+  if (await save(write)) weightPanel.value?.saved()
+}
+async function saveVisibility(visible: Visibility) {
+  if (await save(() => api.visibility(session, visible), 'Настройки сохранены')) sheet.value = undefined
+}
+async function saveSteps(date: string, value: number | null) {
+  const message = value === null ? 'Запись о шагах убрана' : 'Шаги сохранены'
+  if (await save(() => api.steps(session, date, value), message)) sheet.value = undefined
 }
 
 function back() {
-  if (saving.value) return
-  if (confirmOpen.value) confirmOpen.value = false
+  if (saving.value || opening.value) return
+  if (wizard.value) form.value?.back()
+  else if (weightOpen.value) weightPanel.value?.back()
+  else if (confirmOpen.value) confirmOpen.value = false
   else if (sheet.value) sheet.value = undefined
   else navigate('Дневник')
 }
-watch([tab, sheet, chosen], () => {
-  if (tab.value === 'Дневник' && !chosen.value && !sheet.value) host?.BackButton?.hide()
+watch([tab, sheet, chosen, wizard, weightOpen], () => {
+  if (tab.value === 'Дневник' && !chosen.value && !sheet.value && !wizard.value && !weightOpen.value) host?.BackButton?.hide()
   else host?.BackButton?.show()
 }, { immediate: true })
 
 // При возврате из чата получаем новые записи с той же сессией, без повтора входа.
 function refresh() {
-  if (!document.hidden && !saving.value && !busy.value) void load()
+  if (!document.hidden && !saving.value && !busy.value && !wizard.value && !weightOpen.value && !sheet.value) void load()
 }
 const timer = setInterval(() => {
   now.value = new Date()
@@ -143,7 +154,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', refresh)
 })
 onUnmounted(() => {
-  ++requestId
+  opening.value = false
   clearInterval(timer)
   host?.BackButton?.offClick?.(back)
   host?.BackButton?.hide()
@@ -154,7 +165,7 @@ onUnmounted(() => {
 
 <template>
   <div class="diary-home">
-    <main>
+    <main :inert="!!wizard || opening" :aria-hidden="!!wizard || undefined">
       <div class="diary-heading">
         <h1>{{ tab === 'Дневник' && isToday ? 'Сегодня' : tab }}</h1>
         <div v-if="day && data && tab === 'Дневник'" class="date-row">
@@ -174,8 +185,26 @@ onUnmounted(() => {
       <div v-if="busy && !data" class="empty" role="status"><VanLoading color="var(--primary)">Загружаем дневник</VanLoading></div>
 
       <template v-if="data && day">
+        <div v-if="tab === 'Статистика'" class="stats-switch">
+          <button v-for="name in (['Питание', 'Вес'] as const)" :key="name" :aria-pressed="section === name"
+            @click="section = name">{{ name }}</button>
+        </div>
+        <DayCard v-if="tab === 'Дневник'" :day="day" :diary="data" @steps="edit('steps')" />
+        <WeightPanel v-if="(tab === 'Дневник' && data.visible.weight) || showWeights || tab === 'Профиль'"
+          ref="weightPanel" :key="tab" :page="tab" :today="data.today" :day="day.day" :plan="data.plan"
+          :entries="weights" :error="weightOpen ? saveError : weightsError" :saving="saving"
+          @weights="section = 'Вес'; navigate('Статистика')" @plan="openGoals" @retry="loadWeights"
+          @modal="weightOpen = $event; saveError = ''" @weight="saveWeight" @target="saveWeight" />
+        <section v-if="data.plan.suggestReview && ((tab === 'Дневник' && isToday && data.visible.weight) || showWeights)"
+          class="review-plan paper">
+          <h2><Calculator :size="18" />Пересчитать цели?</h2>
+          <p>Вес изменился с последнего расчёта. Можно сравнить новый план с текущим и решить, менять ли его.</p>
+          <div>
+            <button type="button" :disabled="saving" @click="openGoals">Сравнить</button>
+            <button type="button" :disabled="saving" @click="setup('dismiss')">Позже</button>
+          </div>
+        </section>
         <template v-if="tab === 'Дневник'">
-          <DayCard :day="day" :diary="data" @steps="edit('steps')" />
           <div class="records-heading">
             <h2>Записи за день</h2>
             <button v-if="isToday" class="add-food" aria-label="Добавить еду" @click="emit('chat')">
@@ -192,13 +221,13 @@ onUnmounted(() => {
           </section>
         </template>
 
-        <WeekChart v-if="tab === 'Статистика'" :days="data.days" @select="navigate('Дневник', $event)" />
+        <WeekChart v-if="tab === 'Статистика' && !showWeights" :days="data.days" @select="navigate('Дневник', $event)" />
       </template>
 
       <section v-show="tab === 'Профиль'" class="personal">
         <ThemePicker />
         <div v-if="data" class="paper">
-          <button class="row" aria-label="Дневные цели" @click="edit('goals')">
+          <button class="row" aria-label="Дневные цели" @click="openGoals">
             <span class="setting-icon"><Target :size="20" /></span>
             <span class="grow">Дневные цели<small>{{ goalsSummary(data) }}</small></span>
             <ChevronRight class="chevron" :size="18" />
@@ -218,15 +247,17 @@ onUnmounted(() => {
         <p class="note">Часовой пояс определяется при открытии приложения. Для оценки калорий бот может передавать текст и фотографии еды в DeepSeek.</p>
       </section>
     </main>
-    <nav class="diary-nav" aria-label="Разделы">
+    <nav class="diary-nav" aria-label="Разделы" :inert="!!wizard || opening" :aria-hidden="!!wizard || undefined">
       <button v-for="item of tabs" :key="item.name" :aria-current="item.name === tab ? 'page' : undefined" @click="navigate(item.name)">
         <component :is="item.icon" :size="23" :stroke-width="tab === item.name ? 2.45 : 1.9" />
         {{ item.name }}
       </button>
     </nav>
+    <div v-if="opening" class="opening" role="status"><VanLoading color="var(--primary)">Открываем цели</VanLoading></div>
+    <GoalWizard v-if="wizard && data" ref="form" :first="wizard.first" :goals="wizard.snapshot" :today="wizard.snapshot.today"
+      :plan="wizard.snapshot.plan" :answers="wizard.answers" :saving="saving" :error="saveError"
+      @skip="setup('skip')" @forget="setup('forget')" @save="saveGoal" @close="closeGoals"/>
     <template v-if="data && day">
-      <GoalsSheet :model-value="sheet === 'goals'" :goals="data" :error="saveError" :saving="saving"
-        @update:model-value="sheet = undefined" @save="saveGoal" />
       <VisibilitySheet :model-value="sheet === 'visibility'" :visible="data.visible" :error="saveError" :saving="saving"
         @update:model-value="sheet = undefined" @save="saveVisibility" />
       <StepsSheet :model-value="sheet === 'steps'" :day="day.day" :steps="data.steps" :error="saveError" :saving="saving"
@@ -234,3 +265,16 @@ onUnmounted(() => {
     </template>
   </div>
 </template>
+
+<style scoped>
+.stats-switch, .review-plan h2, .review-plan div { display: flex; align-items: center; gap: 7px; }
+.stats-switch { background: color-mix(in srgb, var(--ink) 6%, var(--page)); padding: 4px; border-radius: 16px; margin-bottom: 15px; }
+.stats-switch button { flex: 1; font-size: 14px; font-weight: 740; color: var(--subtle); min-height: 39px; border-radius: 13px; }
+.stats-switch [aria-pressed=true] { color: var(--accent); background: var(--surface); box-shadow: var(--card-shadow); }
+.review-plan { padding: 16px 16px 10px; margin-top: 14px; }
+.review-plan h2 { font-size: 16px; }
+.review-plan p { color: var(--subtle); font-size: 14px; margin: 6px 0; }
+.review-plan button { font-size: 14px; font-weight: 760; color: var(--accent); min-height: 40px; }
+.review-plan button + button { margin-left: auto; color: var(--subtle); }
+.opening { position: fixed; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--page) 90%, transparent); z-index: 25; }
+</style>

@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import { Button as VanButton } from 'vant'
 import type { Visibility } from '../api'
-import { metrics } from '../metrics'
+import { displayedMetrics } from '../metrics'
 import Sheet from './Sheet.vue'
 
 const open = defineModel<boolean>({ required: true })
@@ -18,7 +18,7 @@ watch(open, shown => {
   <Sheet v-model="open" title="Показатели на экране" :locked="saving">
     <form @submit.prevent="$emit('save', { ...draft })">
       <p class="note">Выберите, что показывать над записями в дневнике. Скрытые показатели и их цели сохранятся.</p>
-      <label v-for="item of metrics" :key="item.key">
+      <label v-for="item of displayedMetrics" :key="item.key">
         <component :is="item.icon" :size="19" :color="'var(--' + item.key + ')'" aria-hidden="true" />
         {{ item.name }}
         <input v-model="draft[item.key]" type="checkbox" :disabled="saving" />

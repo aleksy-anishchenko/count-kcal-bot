@@ -1,3 +1,5 @@
+import type { DatabaseSync } from 'node:sqlite';
+
 // Номер применённого шага база хранит в PRAGMA user_version; connection.ts применяет недостающие.
 // Выпущенные миграции НЕ редактируем — новую дописываем в конец массива.
 
@@ -227,4 +229,53 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (user_id, day)
   ) WITHOUT ROWID;
   `,
+
+  // 16. История целей и взвешивания независимы. В анкете остаются только данные последнего расчёта.
+  `
+  ALTER TABLE user_profiles ADD COLUMN goal_setup TEXT NOT NULL DEFAULT 'new'
+    CHECK (goal_setup IN ('new', 'skipped', 'done'));
+  ALTER TABLE user_profiles ADD COLUMN plan_revision INTEGER NOT NULL DEFAULT 0 CHECK (plan_revision >= 0);
+  ALTER TABLE user_profiles ADD COLUMN goal_answers TEXT CHECK (goal_answers IS NULL OR json_valid(goal_answers));
+  ALTER TABLE user_profiles ADD COLUMN show_weight INTEGER NOT NULL DEFAULT 1 CHECK (show_weight IN (0, 1));
+  ALTER TABLE user_profiles ADD COLUMN target_g INTEGER
+    CHECK (target_g IS NULL OR (typeof(target_g) = 'integer' AND target_g BETWEEN 1000 AND 999990 AND target_g % 10 = 0));
+  ALTER TABLE user_profiles ADD COLUMN start_day TEXT
+    CHECK (start_day IS NULL OR (start_day >= '0001-01-01' AND date(start_day, '+0 days') IS start_day));
+  ALTER TABLE user_profiles ADD COLUMN dismissed_weight_day TEXT;
+
+  UPDATE user_profiles SET show_weight = 0, goal_setup =
+    CASE WHEN coalesce(kcal_goal, protein_goal, fat_goal, carbs_goal, fiber_goal, steps_goal) IS NULL
+      THEN 'skipped' ELSE 'done' END;
+
+  CREATE TABLE goal_versions (
+    user_id INTEGER NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+    effective_day TEXT NOT NULL CHECK (effective_day >= '0001-01-01' AND date(effective_day, '+0 days') IS effective_day),
+    kcal_goal INTEGER CHECK (kcal_goal BETWEEN 1 AND 99999),
+    protein_goal INTEGER CHECK (protein_goal BETWEEN 1 AND 9999),
+    fat_goal INTEGER CHECK (fat_goal BETWEEN 1 AND 9999),
+    carbs_goal INTEGER CHECK (carbs_goal BETWEEN 1 AND 9999),
+    fiber_goal INTEGER CHECK (fiber_goal BETWEEN 1 AND 9999),
+    steps_goal INTEGER CHECK (steps_goal BETWEEN 1 AND 999999),
+    PRIMARY KEY (user_id, effective_day)
+  ) STRICT, WITHOUT ROWID;
+  CREATE TABLE weight_entries (
+    user_id INTEGER NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+    day TEXT NOT NULL CHECK (day >= '0001-01-01' AND date(day, '+0 days') IS day),
+    weight_g INTEGER NOT NULL CHECK (weight_g BETWEEN 1000 AND 999990 AND weight_g % 10 = 0),
+    PRIMARY KEY (user_id, day)
+  ) STRICT, WITHOUT ROWID;
+  `,
 ];
+
+/** У прежних целей нет даты начала. Фиксируем их только со дня обновления в зоне пользователя. */
+export function migrateVersion(db: DatabaseSync, version: number, localDay: (zone: string) => string) {
+  db.exec(MIGRATIONS[version - 1]);
+  if (version !== 16) return;
+  const seed = db.prepare(`
+    INSERT INTO goal_versions
+    SELECT user_id, ?, kcal_goal, protein_goal, fat_goal, carbs_goal, fiber_goal, steps_goal
+    FROM user_profiles WHERE time_zone = ? AND goal_setup = 'done'
+  `);
+  const zones = db.prepare("SELECT DISTINCT time_zone FROM user_profiles WHERE goal_setup = 'done'").all();
+  for (const { time_zone } of zones) seed.run(localDay(String(time_zone)), time_zone);
+}

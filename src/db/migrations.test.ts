@@ -1,7 +1,39 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { MIGRATIONS } from './migrations.ts';
+import { dayKey } from '../utils/days.ts';
+import { MIGRATIONS, migrateVersion } from './migrations.ts';
+
+test('перенос целей со схемы 15 начинает историю с местной даты перехода, прежним участникам вес скрыт', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const migration of MIGRATIONS.slice(0, 15)) db.exec(migration);
+  db.exec(`
+    INSERT INTO user_profiles (user_id,time_zone,kcal_goal,protein_goal,fiber_goal,steps_goal,show_fat) VALUES
+      (1,'Asia/Barnaul',2000,110,28,7500,0), (2,'Europe/Moscow',NULL,120,NULL,NULL,1), (3,'UTC',NULL,NULL,NULL,NULL,1);
+    INSERT INTO daily_steps VALUES (1,'2026-12-28',1234);
+  `);
+  const now = new Date('2026-12-27T18:00:00Z');
+  migrateVersion(db, 16, zone => dayKey(now, zone));
+  db.exec("INSERT INTO user_profiles (user_id, time_zone) VALUES (4, 'UTC')");
+  const rows = db.prepare('SELECT * FROM goal_versions ORDER BY user_id').all();
+  assert.deepEqual(rows.map(row => Object.values(row)), [
+    [1, '2026-12-28', 2000, 110, null, null, 28, 7500], [2, '2026-12-27', null, 120, null, null, null, null],
+  ]);
+  const settings = db.prepare('SELECT goal_setup, show_weight, show_fat FROM user_profiles ORDER BY user_id').all();
+  assert.deepEqual(settings.map(row => Object.values(row)), [
+    ['done', 0, 0], ['done', 0, 1], ['skipped', 0, 1], ['new', 1, 1],
+  ]);
+  assert.equal(db.prepare('SELECT steps FROM daily_steps').get()?.steps, 1234);
+  assert.equal(db.prepare('SELECT count(*) n FROM weight_entries').get()?.n, 0);
+  assert.throws(() => db.exec("INSERT INTO weight_entries VALUES(1,'2026-02-29',75000)"), /CHECK/);
+  assert.throws(() => db.exec("INSERT INTO weight_entries VALUES(1,'2026-02-28',75001)"), /CHECK/);
+  db.exec("INSERT INTO weight_entries VALUES(1,'2026-02-28',75000); DELETE FROM user_profiles WHERE user_id = 1");
+  assert.equal(db.prepare('SELECT count(*) n FROM weight_entries').get()?.n, 0);
+  assert.equal(db.prepare('SELECT count(*) n FROM goal_versions').get()?.n, 1);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok');
+});
 
 test('обновление со схемы 14 сохраняет дневник и цели, новые показатели остаются неизвестными', t => {
   const db = new DatabaseSync(':memory:');
