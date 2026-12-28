@@ -13,7 +13,7 @@ import {
   type DiaryGoals, type GoalUpdate, type MacroGoals, type VisibilityUpdate,
 } from '../db/profiles.ts';
 import { getDaySteps, saveDaySteps } from '../db/steps.ts';
-import { isAnswers, isPlanSettings } from '../planning.ts';
+import { isAnswers, isBodyComposition, isPlanSettings } from '../planning.ts';
 import { dayKey, formatTime, isDayKey, lastDays } from '../utils/days.ts';
 import { MAX_AGE_SECONDS, verifyTelegramInitData } from './telegram.ts';
 
@@ -66,14 +66,17 @@ function isWeight(value: unknown): value is number {
 
 // Старый клиент присылает только цели. Для любых новых полей нужны и ревизия, и дата.
 function planOptions(body: GoalBody): PlanOptions | null | undefined {
-  const { revision, effectiveDay, answers, initialWeightG, targetG, settings } = body;
-  if ([revision, effectiveDay, answers, initialWeightG, targetG, settings].every(v => v === undefined)) return undefined;
+  const { revision, effectiveDay, answers, composition, initialWeightG, targetG, settings } = body;
+  if ([revision, effectiveDay, answers, composition, initialWeightG, targetG, settings].every(v => v === undefined)) return undefined;
   if (!isRevision(revision) || !isDayKey(effectiveDay)) return null;
   if (settings !== undefined && !isPlanSettings(settings)) return null;
   if (answers !== undefined && answers !== null && !isAnswers(answers)) return null;
+  if (composition !== undefined && answers === undefined) return null;
+  if (composition !== undefined && composition !== null &&
+    (!answers || !settings || !isBodyComposition(composition) || composition.method === 'estimate')) return null;
   if (initialWeightG !== undefined && !isWeight(initialWeightG)) return null;
   if (targetG !== undefined && targetG !== null && !isWeight(targetG)) return null;
-  return { revision, effectiveDay, answers, initialWeightG, targetG, settings };
+  return { revision, effectiveDay, answers, composition, initialWeightG, targetG, settings };
 }
 
 function planResponse(reply: FastifyReply, error: PlanError | undefined, result: object = { ok: true }) {
@@ -218,7 +221,7 @@ export function createMiniAppServer({ botUsername, botToken, policy, dist, hasMa
   app.post('/api/diary/answers', (request, reply) => {
     const session = memberSession(request, reply);
     if (!session) return reply;
-    return { answers: getAnswers(session.id) };
+    return getAnswers(session.id);
   });
 
   app.post('/api/diary/weights', (request, reply) => {

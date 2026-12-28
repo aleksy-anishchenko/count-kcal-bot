@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   Activity, Armchair, ArrowLeft, ArrowRight, Bike, Calculator, Check, ChevronRight,
   Equal, Footprints, PencilLine, TrendingDown, TrendingUp,
@@ -10,8 +10,11 @@ import {
   compareModes, modes, planUpdate, previewPlan, targetConflict,
   type GoalEntry, type Intent, type NutritionPlan,
 } from '../goalPlan'
-import type { Answers, PlanSettings } from '../planning'
+import { compareMaintenance, compositionMasses, isAutoSource, type Answers, type AutoSource, type BodyComposition, type PlanSettings } from '../planning'
+import { massKg, methods, useComposition } from '../bodyComposition'
 import { kg, parseWeight, shortDate } from '../weights'
+import CompositionFields from './CompositionFields.vue'
+import CompositionComparison from './CompositionComparison.vue'
 import GoalArt from './GoalArt.vue'
 import GoalSummary from './GoalSummary.vue'
 import GoalsSheet from './GoalsSheet.vue'
@@ -24,6 +27,7 @@ const props = defineProps<{
   plan: Plan
   today: string
   answers: Answers | null
+  composition?: BodyComposition
   saving: boolean
   error: string
 }>()
@@ -72,6 +76,18 @@ const form = reactive({
   target: props.plan.targetG === null ? '' : kg(props.plan.targetG),
 })
 
+const { draft, weightG: inputWeightG, stale, confirmWeight, measurement, error: compositionError } =
+  useComposition(props.today, () => form.weight, props.composition, saved?.weight)
+const savedMasses = saved && props.composition && compositionMasses(saved.weight, props.composition.fatPercent)
+const rememberComposition = ref(!!props.composition && !stale.value)
+const useMeasured = ref(!!props.composition && props.plan.settings.calorieSource === 'dri2023-fm-v1' && !stale.value)
+watch([measurement, inputWeightG, () => draft.enabled], () => {
+  useMeasured.value = false
+  rememberComposition.value = false
+  validation.value = ''
+})
+watch(remember, value => { if (!value) rememberComposition.value = false })
+
 type Details = Omit<Answers, 'intent' | 'level'> & { targetG: number | null }
 const details = ref<Details>()
 const answers = computed<Answers | undefined>(() => {
@@ -79,17 +95,21 @@ const answers = computed<Answers | undefined>(() => {
   const { age, sex, height, weight } = details.value
   return { age, sex, height, weight, level: level.value, intent: intent.value }
 })
-const options = computed(() => answers.value ? compareModes(answers.value) : [])
+const comparison = computed(() => answers.value && measurement.value && compareMaintenance(answers.value, measurement.value))
+const source = computed<AutoSource>(() => useMeasured.value && measurement.value?.method !== 'estimate'
+  && comparison.value?.byComposition != null ? 'dri2023-fm-v1' : 'dri2023-v1')
+const options = computed(() => answers.value
+  ? compareModes(answers.value, source.value === 'dri2023-fm-v1' ? measurement.value : undefined) : [])
 const selected = computed(() => options.value.find(o => o.key === intent.value)?.result)
 const estimate = computed(() => selected.value && 'goal' in selected.value ? selected.value : undefined)
 const original: NutritionPlan = { goals: props.goals, settings: props.plan.settings }
 const custom = ref<NutritionPlan>()
 const result = computed<NutritionPlan | undefined>(() => {
   if (stage.value !== 'result') return
-  if (custom.value && custom.value.settings.calorieSource !== 'dri2023-v1') return custom.value
-  return estimate.value && previewPlan(custom.value ?? original, intent.value, estimate.value.goal, !!custom.value)
+  if (custom.value && !isAutoSource(custom.value.settings.calorieSource)) return custom.value
+  return estimate.value && previewPlan(custom.value ?? original, intent.value, estimate.value.goal, !!custom.value, source.value)
 })
-const isCustom = computed(() => result.value?.settings.calorieSource !== 'dri2023-v1')
+const isCustom = computed(() => !!result.value && !isAutoSource(result.value.settings.calorieSource))
 const invalidGrams = computed(() => result.value && Object.values(result.value.goals.macroGoals)
   .some(g => g !== null && (g < 1 || g > 9999)))
 const manualSettings = computed<PlanSettings>(() => {
@@ -165,6 +185,7 @@ function validateDetails() {
   }
   const weight = parseWeight(form.weight)
   if (weight === null || weight < 35000 || weight > 250000) return invalid('Для расчёта нужен вес от 35 до 250 кг.')
+  if (compositionError.value) return invalid(compositionError.value)
   const target = parseWeight(form.target)
   if (form.target.trim() && target === null) return invalid('Проверьте желаемый вес или оставьте поле пустым.')
   if (target !== null && target / 1000 / ((height / 100) ** 2) < 18.5) {
@@ -181,12 +202,16 @@ function calculate() {
   if (!options.value.some(o => 'goal' in o.result)) return invalid('Для этих параметров лучше подобрать цели со специалистом и указать их вручную.')
   go('result')
 }
+function selectSource(value: AutoSource) {
+  useMeasured.value = value === 'dri2023-fm-v1'
+  select(intent.value)
+}
 function select(mode: Intent) {
   choseMode.value = true
   intent.value = mode
   if (custom.value) {
     // Повторный выбор расчётного варианта сбрасывает только ручную калорийность.
-    custom.value.settings = { ...custom.value.settings, mode, calorieSource: 'dri2023-v1' }
+    custom.value.settings = { ...custom.value.settings, mode, calorieSource: source.value }
   }
 }
 
@@ -203,6 +228,7 @@ function apply() {
   if (props.saving || !result.value || !answers.value || invalidGrams.value) return
   emit('save', planUpdate(result.value, props.plan, props.today, {
     answers: answers.value, remember: remember.value, logWeight: logWeight.value, targetG: targetG.value,
+    composition: measurement.value, rememberComposition: rememberComposition.value, hadComposition: !!props.composition,
   }))
 }
 </script>
@@ -235,7 +261,7 @@ function apply() {
         </div>
       </section>
 
-      <form v-else-if="stage === 'details'" id="goal-details" @submit.prevent="validateDetails" @input="validation = ''">
+      <form v-else-if="stage === 'details'" id="goal-details" novalidate @submit.prevent="validateDetails" @input="validation = ''">
         <button class="change-line" type="button" @click="go('intent')">{{ intentLabel }} <ChevronRight :size="17" /></button>
         <div class="titleline"><h2>Данные для расчёта</h2><span>19+</span></div>
         <div class="paper basics">
@@ -267,6 +293,8 @@ function apply() {
           <small class="note">Цель на графике веса. Указывать срок не нужно.</small>
           <small v-if="saved" class="note">Проверьте возраст и другие данные перед расчётом.</small>
         </div>
+        <CompositionFields :draft="draft" :weight-g="inputWeightG" :today="today" :stale="stale"
+          @toggle="draft.enabled = !draft.enabled; validation = ''" @confirm="confirmWeight" />
         <p class="note">При беременности, грудном вскармливании или лечебном питании обсудите цели со специалистом и введите их вручную.</p>
       </form>
 
@@ -284,6 +312,8 @@ function apply() {
       </section>
 
       <section v-else-if="stage === 'result' && answers" :inert="saving">
+        <CompositionComparison v-if="comparison && measurement" :comparison="comparison" :composition="measurement"
+          :selected="isCustom ? null : source" @select="selectSource" />
         <PlanChoices :options="options" :selected="result && !isCustom ? intent : null" @select="select" />
         <p v-if="!result" role="alert" class="warn">Выберите доступный режим или укажите калории вручную.</p>
         <template v-else>
@@ -320,6 +350,10 @@ function apply() {
               <a href="https://www.canada.ca/en/health-canada/services/food-nutrition/healthy-eating/dietary-reference-intakes/tables/equations-estimate-energy-requirement.html"
                 target="_blank" rel="noopener noreferrer">Формулы Health Canada</a>
             </p>
+            <p v-if="measurement">Второй способ отдельно учитывает массу жира и безжировую массу. Оба расчёта включают обычную активность за сутки.
+              <a href="https://nap.nationalacademies.org/resource/26818/supplemental-appendixes/Appendix-Q-Multiple-Imputation-GLM-Results.pdf"
+                target="_blank" rel="noopener noreferrer">Таблицы DRI, приложение Q (PDF)</a>
+            </p>
             <p v-if="isCustom">Чтобы вернуться к расчёту, выберите режим выше.</p>
             <p v-else>Для снижения и набора дневник предлагает поправку около 10%, до 300 ккал. Фактический дефицит и темп изменения веса могут отличаться.</p>
           </details>
@@ -327,9 +361,17 @@ function apply() {
             <input v-model="remember" type="checkbox" aria-label="Запомнить параметры" />
             <span>Запомнить параметры
               <small v-if="saved && !remember" class="warn">При сохранении удалим анкету с сервера.</small>
+              <small v-else-if="measurement && measurement.method !== 'estimate'">Сохраним анкету на сервере. Для сохранения замера нужна отдельная отметка.</small>
               <small v-else>Сохраним ответы на сервере для следующего пересчёта только с вашего согласия.</small>
             </span>
           </label>
+          <label v-if="remember && measurement && measurement.method !== 'estimate'" class="remember">
+            <input v-model="rememberComposition" type="checkbox" aria-label="Запомнить замер" />
+            <span>Запомнить замер
+              <small>{{ measurement.fatPercent.toLocaleString('ru-RU') }}% жира · {{ methods[measurement.method] }} · {{ shortDate(measurement.day, today) }}</small>
+            </span>
+          </label>
+          <p v-if="remember && composition && !rememberComposition" class="warn">При сохранении удалим прежний замер состава тела.</p>
           <label v-if="weightG !== todayG" class="remember">
             <input v-model="logWeight" type="checkbox" aria-label="Записать вес за сегодня" />
             <span>Записать вес за сегодня
@@ -343,7 +385,8 @@ function apply() {
       <section v-else-if="stage === 'current'">
         <p v-if="currentMode || plan.settings.calorieSource" class="lead">
           {{ [currentMode, plan.settings.calorieSource === 'manual' ? 'Своя норма' :
-            plan.settings.calorieSource ? 'По расчёту' : ''].filter(Boolean).join(' · ') }}
+            plan.settings.calorieSource === 'dri2023-fm-v1' ? 'По составу тела' :
+              plan.settings.calorieSource ? 'По расчёту' : ''].filter(Boolean).join(' · ') }}
         </p>
         <GoalSummary v-if="hasGoals || goals.fiberGoal !== null || goals.stepsGoal !== null" :goals="goals" />
         <p v-else class="lead">Цели ещё не заданы. Рассчитайте их по своим параметрам или заполните вручную.</p>
@@ -359,9 +402,13 @@ function apply() {
           <small>{{ saved.sex === 'm' ? 'Мужской' : 'Женский' }} · {{ years.format(saved.age) }} ·
             {{ saved.height.toLocaleString('ru-RU') }} см · {{ kg(Math.round(saved.weight * 1000)) }} кг</small>
           <small>Активность · {{ activities[saved.level].name.toLowerCase() }}</small>
+          <template v-if="composition && savedMasses">
+            <small>{{ composition.fatPercent.toLocaleString('ru-RU') }}% жира · {{ methods[composition.method] }} · {{ shortDate(composition.day, today) }}</small>
+            <small>Жировая масса · {{ massKg(savedMasses.fatKg) }} кг<br />Безжировая масса · {{ massKg(savedMasses.leanKg) }} кг</small>
+          </template>
           <button v-if="!forget" class="remove" :disabled="saving" @click="forget = true">Удалить анкету</button>
           <template v-else>
-            <p class="note">Удалим ответы для пересчёта. Дневные цели и измерения веса сохранятся.</p>
+            <p class="note">Удалим ответы для пересчёта{{ composition ? ' и замер состава тела' : '' }}. Дневные цели и измерения веса сохранятся.</p>
             <button class="remove" :disabled="saving" @click="emit('forget')">Подтвердить удаление</button>
             <button class="plain" :disabled="saving" @click="forget = false">Отмена</button>
           </template>

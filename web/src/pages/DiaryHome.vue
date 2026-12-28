@@ -6,7 +6,7 @@ import {
   Plus, SlidersHorizontal, Target, Utensils, Calculator,
 } from '@lucide/vue'
 import { api, type Access, type Diary, type PlanUpdate, type Visibility, type TargetUpdate, type WeightUpdate } from '../api'
-import type { Answers } from '../planning'
+import type { Answers, BodyComposition } from '../planning'
 import type { GoalEntry } from '../goalPlan'
 import { offerMaintenance } from '../weights'
 import { useDiary } from '../useDiary'
@@ -43,7 +43,7 @@ const day = computed(() => data.value?.days.at(-1))
 const isToday = computed(() => day.value ? day.value.day === data.value?.today : !chosen.value)
 const sheet = ref<'visibility' | 'steps'>()
 const confirmOpen = ref(false)
-const wizard = shallowRef<{ snapshot: Diary; first: boolean; answers: Answers | null; entry: GoalEntry }>()
+const wizard = shallowRef<{ snapshot: Diary; first: boolean; answers: Answers | null; composition?: BodyComposition; entry: GoalEntry }>()
 const form = ref<InstanceType<typeof GoalWizard>>()
 const weightPanel = ref<InstanceType<typeof WeightPanel>>()
 const weightOpen = ref(false)
@@ -67,8 +67,8 @@ async function openGoals(entry: GoalEntry = 'current') {
   saveError.value = ''
   try {
     // Ручное редактирование не требует запроса анкеты с личными данными.
-    const answers = entry !== 'current' && snapshot.plan.hasAnswers ? (await api.answers(session)).answers : null
-    if (opening.value) wizard.value = { snapshot, first: false, answers, entry }
+    const saved = entry !== 'current' && snapshot.plan.hasAnswers ? await api.answers(session) : { answers: null }
+    if (opening.value) wizard.value = { snapshot, first: false, ...saved, entry }
   } catch (e) {
     if (!lostAccess(e)) showToast('Не удалось загрузить анкету. Попробуйте ещё раз.')
   } finally {
@@ -264,7 +264,8 @@ onUnmounted(() => {
     </nav>
     <div v-if="opening" class="opening" role="status"><VanLoading color="var(--primary)">Открываем цели</VanLoading></div>
     <GoalWizard v-if="wizard && data" :key="wizard.entry" ref="form" :first="wizard.first" :entry="wizard.entry" :goals="wizard.snapshot" :today="wizard.snapshot.today"
-      :plan="wizard.snapshot.plan" :answers="wizard.answers" :saving="saving || opening" :error="saveError" @recalculate="openGoals('recalculate')"
+      :plan="wizard.snapshot.plan" :answers="wizard.answers" :composition="wizard.composition"
+      :saving="saving || opening" :error="saveError" @recalculate="openGoals('recalculate')"
       @skip="setup('skip')" @forget="setup('forget')" @save="saveGoal" @close="closeGoals"/>
     <template v-if="data && day">
       <VisibilitySheet :model-value="sheet === 'visibility'" :visible="data.visible" :error="saveError" :saving="saving"

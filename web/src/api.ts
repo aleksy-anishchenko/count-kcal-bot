@@ -1,4 +1,4 @@
-import type { Answers, PlanSettings } from './planning'
+import type { Answers, BodyComposition, PlanSettings } from './planning'
 
 export type Invite = { id: number; usedBy: number | null; expires: number; created: number }
 export type Invites = { invites: Invite[] }
@@ -29,6 +29,7 @@ export type PlanUpdate = Goals & {
   revision: number
   effectiveDay: string
   answers?: Answers | null
+  composition?: BodyComposition | null
   initialWeightG?: number
   targetG?: number | null
 }
@@ -75,7 +76,7 @@ export const api = {
   goal: (session: string, goals: PlanUpdate) => post<Goals>('diary/goal', session, goals),
   setup: (session: string, action: 'skip' | 'forget' | 'dismiss', revision: number) =>
     post<{ ok: true }>('diary/setup', session, { action, revision }),
-  answers: (session: string) => post<{ answers: Answers | null }>('diary/answers', session),
+  answers: (session: string) => post<{ answers: Answers | null; composition?: BodyComposition }>('diary/answers', session),
   weights: (session: string) => post<{ entries: Measurement[] }>('diary/weights', session),
   weight: (session: string, value: WeightUpdate) => post<{ ok: true }>('diary/weight', session, value),
   target: (session: string, value: TargetUpdate) => post<{ ok: true }>('diary/weight-target', session, value),

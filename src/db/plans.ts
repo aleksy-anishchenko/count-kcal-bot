@@ -1,4 +1,6 @@
-import { emptySettings, estimate, isPlanSettings, macrosFromRatios, type Answers, type PlanSettings } from '../planning.ts';
+import {
+  emptySettings, estimate, isAutoSource, isPlanSettings, macrosFromRatios, type Answers, type BodyComposition, type PlanSettings,
+} from '../planning.ts';
 import { dayKey, lastDays } from '../utils/days.ts';
 import { db, transaction } from './connection.ts';
 import { getUserProfile, type DiaryGoals, type GoalUpdate, type MacroGoals } from './profiles.ts';
@@ -6,7 +8,7 @@ import { getUserProfile, type DiaryGoals, type GoalUpdate, type MacroGoals } fro
 type Measurement = { day: string; weightG: number };
 type Setup = 'new' | 'skipped' | 'done';
 export type PlanOptions = {
-  revision: number; effectiveDay: string; answers?: Answers | null;
+  revision: number; effectiveDay: string; answers?: Answers | null; composition?: BodyComposition | null;
   initialWeightG?: number; targetG?: number | null; settings?: PlanSettings;
 };
 export type PlanError = 'private' | 'changed' | 'day' | 'goal';
@@ -88,9 +90,11 @@ export function getPlan(userId: number, day: string, today: string) {
   };
 }
 
-export function getAnswers(userId: number): Answers | null {
+export function getAnswers(userId: number): { answers: Answers | null; composition?: BodyComposition } {
   const saved = readAnswers.get(userId)?.goal_answers;
-  return typeof saved === 'string' ? JSON.parse(saved) as Answers : null;
+  if (typeof saved !== 'string') return { answers: null };
+  const { composition, ...answers } = JSON.parse(saved) as Answers & { composition?: BodyComposition };
+  return composition ? { answers, composition } : { answers };
 }
 
 export function recentWeights(userId: number, today: string) {
@@ -204,7 +208,7 @@ function checkSettings(previous: PlanSettings, profile: DiaryGoals, next: DiaryG
     // Устаревший редактор не знает о процентах и источнике расчёта. Разрешаем менять независимые поля.
     if (previous.ratios && !sameMacros(profile.macroGoals, next.macroGoals)) return 'changed';
     if ((previous.calorieSource || previous.ratios) && next.goal !== profile.goal) return 'changed';
-    if (previous.calorieSource === 'dri2023-v1' && options?.answers) return 'changed';
+    if (isAutoSource(previous.calorieSource) && options?.answers) return 'changed';
     return;
   }
   const { mode, calorieSource, ratios } = settings;
@@ -212,19 +216,25 @@ function checkSettings(previous: PlanSettings, profile: DiaryGoals, next: DiaryG
   // Неизвестный источник допустим только при сохранении прежней нормы старого профиля.
   if (!calorieSource && (next.goal !== profile.goal || previous.calorieSource)) return 'goal';
   if (ratios && !sameMacros(macrosFromRatios(next.goal, ratios), next.macroGoals)) return 'goal';
-  if (calorieSource === 'dri2023-v1') {
+  if (isAutoSource(calorieSource)) {
     if (!mode) return 'goal';
-    // Без согласия ответы остаются на устройстве. Сервер сверяет расчёт только при их передаче.
-    if (options.answers) {
-      const result = estimate(options.answers);
-      if (mode !== options.answers.intent || 'error' in result || result.goal !== next.goal) return 'goal';
-    }
+    const { answers, composition } = options;
+    if (!answers) return;
+    if (mode !== answers.intent) return 'goal';
+    // Без согласия на хранение замера проверяем ограничения анкеты, но точную норму сверить нельзя.
+    const byComposition = calorieSource === 'dri2023-fm-v1';
+    const result = estimate(answers, byComposition ? composition ?? undefined : undefined);
+    if ('error' in result || ((!byComposition || composition) && result.goal !== next.goal)) return 'goal';
   }
 }
 
 export function saveGoals(userId: number, update: GoalUpdate, options?: PlanOptions) {
   return change(userId, options?.revision, (today, previous) => {
     if (options && options.effectiveDay !== today) return 'changed';
+    if (options?.composition && options.composition.day > today) return 'day';
+    // Старый клиент при замене анкеты не знает, что вместе с её весом сохранён замер.
+    // Новая анкета должна явно заменить замер или удалить его через composition: null.
+    if (options?.answers && options.composition === undefined && getAnswers(userId).composition) return 'changed';
     const profile = getUserProfile(userId);
     if (!profile) return 'private';
     // У старых клиентов нет части полей. Снимок хранит все цели, включая очистку через null.
@@ -235,7 +245,11 @@ export function saveGoals(userId: number, update: GoalUpdate, options?: PlanOpti
     writeGoals.run(goal, macroGoals.protein, macroGoals.fat, macroGoals.carbs, fiberGoal, stepsGoal,
       JSON.stringify(options?.settings ?? previous), userId);
     snapshot.run(today, userId);
-    if (options?.answers !== undefined) setAnswers.run(options.answers ? JSON.stringify(options.answers) : null, userId);
+    if (options?.answers !== undefined) {
+      const { answers, composition } = options;
+      const saved = answers && composition ? { ...answers, composition } : answers;
+      setAnswers.run(saved ? JSON.stringify(saved) : null, userId);
+    }
     if (options?.initialWeightG !== undefined) recordWeight(userId, today, options.initialWeightG);
     if (options?.targetG !== undefined) recordTarget(userId, today, options.targetG);
   });
