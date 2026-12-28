@@ -265,6 +265,12 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (user_id, day)
   ) STRICT, WITHOUT ROWID;
   `,
+
+  // 17. Режим и исходные доли БЖУ живут отдельно от анкеты. Старые граммы оставляем как есть.
+  `
+  ALTER TABLE user_profiles ADD COLUMN plan_settings TEXT
+    CHECK (plan_settings IS NULL OR (json_valid(plan_settings) AND json_type(plan_settings) = 'object'));
+  `,
 ];
 
 /** У прежних целей нет даты начала. Фиксируем их только со дня обновления в зоне пользователя. */

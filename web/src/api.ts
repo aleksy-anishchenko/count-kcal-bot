@@ -1,4 +1,4 @@
-import type { Answers } from './planning'
+import type { Answers, PlanSettings } from './planning'
 
 export type Invite = { id: number; usedBy: number | null; expires: number; created: number }
 export type Invites = { invites: Invite[] }
@@ -14,6 +14,7 @@ export type Measurement = { day: string; weightG: number }
 export type WeightUpdate = { day: string; weightG: number | null; revision: number }
 export type TargetUpdate = { targetG: number | null; revision: number }
 export type Plan = {
+  settings: PlanSettings
   setup: 'new' | 'skipped' | 'done'
   revision: number
   weightG: number | null
@@ -24,6 +25,7 @@ export type Plan = {
   suggestReview: boolean
 }
 export type PlanUpdate = Goals & {
+  settings: PlanSettings
   revision: number
   effectiveDay: string
   answers?: Answers | null
@@ -69,7 +71,7 @@ async function post<T>(path: string, session?: string, data = {}): Promise<T> {
 export const api = {
   open: (initData: string, timeZone: string) => post<Login>('auth/telegram', undefined, { initData, timeZone }),
   accept: (session: string) => post<Login>('invites/accept', session),
-  diary: (session: string, day?: string) => post<Diary>('diary', session, { day }),
+  diary: (session: string, day?: string, period?: 7 | 30 | 90) => post<Diary>('diary', session, { day, period }),
   goal: (session: string, goals: PlanUpdate) => post<Goals>('diary/goal', session, goals),
   setup: (session: string, action: 'skip' | 'forget' | 'dismiss', revision: number) =>
     post<{ ok: true }>('diary/setup', session, { action, revision }),

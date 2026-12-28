@@ -6,14 +6,20 @@ import {
 } from '@lucide/vue'
 import type { Goals, Plan, PlanUpdate } from '../api'
 import { quantity } from '../diary'
-import { estimate, type Answers } from '../planning'
+import {
+  compareModes, modes, planUpdate, previewPlan, targetConflict,
+  type GoalEntry, type Intent, type NutritionPlan,
+} from '../goalPlan'
+import type { Answers, PlanSettings } from '../planning'
 import { kg, parseWeight, shortDate } from '../weights'
 import GoalArt from './GoalArt.vue'
 import GoalSummary from './GoalSummary.vue'
 import GoalsSheet from './GoalsSheet.vue'
+import PlanChoices from './PlanChoices.vue'
 
 const props = defineProps<{
   first: boolean
+  entry: GoalEntry
   goals: Goals
   plan: Plan
   today: string
@@ -21,18 +27,14 @@ const props = defineProps<{
   saving: boolean
   error: string
 }>()
-const emit = defineEmits<{ close: []; skip: []; save: [update: PlanUpdate]; forget: [] }>()
+const emit = defineEmits<{ close: []; skip: []; save: [update: PlanUpdate]; forget: []; recalculate: [] }>()
 
-const choices = [
-  { key: 'lose', icon: TrendingDown, label: 'Снизить вес', tone: 'var(--fiber)' },
-  { key: 'keep', icon: Equal, label: 'Поддерживать вес', tone: 'var(--carbs)' },
-  { key: 'gain', icon: TrendingUp, label: 'Набрать вес', tone: 'var(--fat)' },
-] as const
+const icons = { lose: TrendingDown, keep: Equal, gain: TrendingUp }
 const activities = [
-  { level: 0, name: 'Минимальная', icon: Armchair, hint: 'В основном сижу, обычные дела по дому' },
-  { level: 1, name: 'Лёгкая', icon: Footprints, hint: 'Много хожу пешком в течение дня' },
-  { level: 2, name: 'Активная', icon: Bike, hint: 'Много двигаюсь и регулярно тренируюсь' },
-  { level: 3, name: 'Очень высокая', icon: Activity, hint: 'Тяжёлый физический труд или интенсивный спорт' },
+  { level: 0, name: 'Минимальная', icon: Armchair, hint: 'Работаю сидя, немного хожу и занимаюсь домашними делами' },
+  { level: 1, name: 'Лёгкая', icon: Footprints, hint: 'Регулярно хожу пешком, иногда тренируюсь' },
+  { level: 2, name: 'Активная', icon: Bike, hint: 'Большую часть дня на ногах или регулярно тренируюсь' },
+  { level: 3, name: 'Очень высокая', icon: Activity, hint: 'Занимаюсь тяжёлым физическим трудом или интенсивно тренируюсь почти каждый день' },
 ] as const
 const sexes = [{ key: 'f', label: 'Женский' }, { key: 'm', label: 'Мужской' }] as const
 const fields = [
@@ -40,52 +42,71 @@ const fields = [
   { key: 'height', label: 'Рост', unit: 'см' },
   { key: 'weight', label: 'Вес', unit: 'кг' },
 ] as const
-const stages = { current: 'Дневные цели', intent: 'Какая у вас цель?', details: 'Параметры', result: 'Ваш план на день' }
+const stages = {
+  current: 'Калории и БЖУ', parameters: 'Параметры расчёта', intent: 'Какая у вас цель?',
+  details: 'Параметры', activity: 'Обычная активность', result: 'Ваш план на день',
+}
 type Stage = keyof typeof stages
-
-const stage = ref<Stage>(props.first ? 'intent' : 'current')
-const step = computed(() => stage.value === 'intent' ? 1 : stage.value === 'details' ? 2 : 3)
+const saved = props.answers
+const latest = props.plan.latest
+const todayG = latest?.day === props.today ? latest.weightG : null
+const maintain = props.entry === 'maintain'
+const initial: Stage = props.first ? 'intent' : maintain ? 'details' : props.entry === 'parameters' ? 'parameters' : 'current'
+const stage = ref<Stage>(props.entry === 'recalculate' ? (saved ? 'details' : 'intent') : initial)
+const step = computed(() => ['intent', 'details', 'activity', 'result'].indexOf(stage.value) + 1)
 const manual = ref(false)
 const forget = ref(false)
 const flow = ref<HTMLElement>()
 const warning = ref<HTMLElement>()
 const validation = ref('')
-const saved = props.answers
-const latest = props.plan.latest
-const todayG = latest?.day === props.today ? latest.weightG : null
 const remember = ref(!!saved)
 const logWeight = ref(false)
-const intent = ref<Answers['intent']>(saved?.intent ?? 'keep')
+const intent = ref<Intent>(maintain ? 'keep' : props.plan.settings.mode ?? saved?.intent ?? 'keep')
+const choseMode = ref(maintain)
 const sex = ref(saved?.sex)
 const level = ref(saved?.level)
 const form = reactive({
   age: saved?.age.toString() ?? '',
   height: saved?.height.toString().replace('.', ',') ?? '',
-  weight: saved ? kg(Math.round(saved.weight * 1000)) : '',
+  weight: maintain && latest ? kg(latest.weightG) : saved ? kg(Math.round(saved.weight * 1000)) : '',
   target: props.plan.targetG === null ? '' : kg(props.plan.targetG),
 })
 
-type Preview = {
-  answers: Answers
-  goals: Goals
-  maintenance: number
-  shift: number
-  weightG: number
-  targetG?: number | null
-}
-const preview = ref<Preview>()
-const result = computed(() => stage.value === 'result' ? preview.value : undefined)
-const intentLabel = computed(() => choices.find(c => c.key === intent.value)?.label)
+type Details = Omit<Answers, 'intent' | 'level'> & { targetG: number | null }
+const details = ref<Details>()
+const answers = computed<Answers | undefined>(() => {
+  if (!details.value || level.value === undefined) return
+  const { age, sex, height, weight } = details.value
+  return { age, sex, height, weight, level: level.value, intent: intent.value }
+})
+const options = computed(() => answers.value ? compareModes(answers.value) : [])
+const selected = computed(() => options.value.find(o => o.key === intent.value)?.result)
+const estimate = computed(() => selected.value && 'goal' in selected.value ? selected.value : undefined)
+const original: NutritionPlan = { goals: props.goals, settings: props.plan.settings }
+const custom = ref<NutritionPlan>()
+const result = computed<NutritionPlan | undefined>(() => {
+  if (stage.value !== 'result') return
+  if (custom.value && custom.value.settings.calorieSource !== 'dri2023-v1') return custom.value
+  return estimate.value && previewPlan(custom.value ?? original, intent.value, estimate.value.goal, !!custom.value)
+})
+const isCustom = computed(() => result.value?.settings.calorieSource !== 'dri2023-v1')
+const invalidGrams = computed(() => result.value && Object.values(result.value.goals.macroGoals)
+  .some(g => g !== null && (g < 1 || g > 9999)))
+const manualSettings = computed<PlanSettings>(() => {
+  if (result.value) return result.value.settings
+  const current = props.plan.settings
+  if (!step.value || !choseMode.value || intent.value === current.mode) return current
+  return { ...current, mode: intent.value, calorieSource: props.goals.goal === null ? null : 'manual' }
+})
+const intentLabel = computed(() => modes.find(c => c.key === intent.value)?.label)
+const currentMode = modes.find(c => c.key === props.plan.settings.mode)?.name
 const hasGoals = props.goals.goal !== null || Object.values(props.goals.macroGoals).some(v => v !== null)
 const comparing = computed(() => !!result.value && hasGoals)
-const changed = computed(() => {
-  const next = result.value?.goals
-  if (!next) return false
-  return next.goal !== props.goals.goal ||
-    (['protein', 'fat', 'carbs'] as const).some(k => next.macroGoals[k] !== props.goals.macroGoals[k])
-})
-
 const years = new Intl.NumberFormat('ru-RU', { style: 'unit', unit: 'year', unitDisplay: 'long' })
+const targetG = computed(() => details.value?.targetG ?? null)
+const weightG = computed(() => Math.round((details.value?.weight ?? 0) * 1000))
+const conflict = computed(() => targetConflict(intent.value, weightG.value, targetG.value))
+
 function go(next: Stage) {
   stage.value = next
   validation.value = ''
@@ -101,20 +122,24 @@ function close() {
   if (props.first) emit('skip')
   else emit('close')
 }
+function recalculate() {
+  if (props.plan.hasAnswers && props.entry === 'current') emit('recalculate')
+  else go(saved ? 'details' : 'intent')
+}
 function back() {
   if (props.saving) return
   if (manual.value) manual.value = false
   else if (forget.value) forget.value = false
-  else if (stage.value === 'result') go('details')
+  else if (stage.value === 'result') go('activity')
+  else if (stage.value === 'activity') go('details')
   else if (stage.value === 'details') go('intent')
-  else if (stage.value === 'intent' && !props.first) go('current')
+  else if (stage.value === 'intent' && !props.first && !maintain) go(initial)
   else close()
 }
 
 defineExpose({ back })
 function escape(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
-  // Вложенная форма использует Sheet со своим обработчиком Escape.
   event.stopImmediatePropagation()
   back()
 }
@@ -129,53 +154,56 @@ function invalid(message: string) {
   void nextTick(() => warning.value?.scrollIntoView({ block: 'center' }))
 }
 
-function calculate() {
+function validateDetails() {
   if (!sex.value) return invalid('Укажите пол для расчёта.')
   if (!/^\d{1,3}$/.test(form.age.trim()) || +form.age < 19 || +form.age > 105) {
     return invalid('Расчёт доступен с 19 до 105 лет. Можно указать цели вручную.')
   }
-  if (!/^\d{3}([.,]\d)?$/.test(form.height.trim())) return invalid('Укажите рост в сантиметрах, например 168,5.')
-  const weightG = parseWeight(form.weight)
-  if (weightG === null) return invalid('Укажите вес в килограммах, например 75,5.')
-  if (level.value === undefined) return invalid('Выберите обычный уровень активности.')
-  const answers: Answers = {
-    sex: sex.value, level: level.value, intent: intent.value,
-    age: +form.age, height: Number(form.height.replace(',', '.')), weight: weightG / 1000,
+  const height = Number(form.height.replace(',', '.'))
+  if (!/^\d{3}([.,]\d)?$/.test(form.height.trim()) || height < 120 || height > 230) {
+    return invalid('Укажите рост от 120 до 230 см, например 168,5.')
   }
-  const estimateResult = estimate(answers)
-  if ('error' in estimateResult) return invalid(estimateResult.error)
-  let targetG: number | null | undefined
-  if (intent.value !== 'keep') {
-    targetG = parseWeight(form.target)
-    if (form.target.trim() && targetG === null) return invalid('Проверьте желаемый вес или оставьте поле пустым.')
-    if (targetG !== null) {
-      if (intent.value === 'lose' && targetG >= weightG) return invalid('Для снижения укажите вес меньше текущего.')
-      if (intent.value === 'gain' && targetG <= weightG) return invalid('Для набора укажите вес больше текущего.')
-      if (targetG / 1000 / ((answers.height / 100) ** 2) < 18.5) {
-        return invalid('Такой желаемый вес слишком низкий для автоматического расчёта. Обсудите цель со специалистом.')
-      }
-    }
+  const weight = parseWeight(form.weight)
+  if (weight === null || weight < 35000 || weight > 250000) return invalid('Для расчёта нужен вес от 35 до 250 кг.')
+  const target = parseWeight(form.target)
+  if (form.target.trim() && target === null) return invalid('Проверьте желаемый вес или оставьте поле пустым.')
+  if (target !== null && target / 1000 / ((height / 100) ** 2) < 18.5) {
+    return invalid('Такой желаемый вес слишком низкий для автоматического расчёта. Обсудите цель со специалистом.')
   }
-  const { goal, macroGoals, maintenance, shift } = estimateResult
-  const goals = { goal, macroGoals, fiberGoal: props.goals.fiberGoal, stepsGoal: props.goals.stepsGoal }
-  if (preview.value?.weightG !== weightG) logWeight.value = false
-  preview.value = { answers, goals, maintenance, shift, weightG, targetG }
-  go('result')
+  if (weightG.value !== weight) logWeight.value = false
+  details.value = { sex: sex.value, age: +form.age, height, weight: weight / 1000, targetG: target }
+  go('activity')
 }
 
-function save(goals: Goals) {
-  if (props.saving) return
-  const update: PlanUpdate = { ...goals, revision: props.plan.revision, effectiveDay: props.today }
-  const next = result.value
-  const cleared = goals.goal === null && Object.values(goals.macroGoals).every(v => v === null) &&
-    goals.stepsGoal === null && goals.fiberGoal === null
-  if (next && !cleared) {
-    if (remember.value) update.answers = next.answers
-    else if (saved) update.answers = null
-    if (logWeight.value && next.weightG !== todayG) update.initialWeightG = next.weightG
-    if (next.targetG !== undefined && next.targetG !== props.plan.targetG) update.targetG = next.targetG
+function calculate() {
+  if (!answers.value) return invalid('Выберите обычный уровень активности.')
+  // Если выбранный режим недоступен, объясняем это рядом с другими вариантами.
+  if (!options.value.some(o => 'goal' in o.result)) return invalid('Для этих параметров лучше подобрать цели со специалистом и указать их вручную.')
+  go('result')
+}
+function select(mode: Intent) {
+  choseMode.value = true
+  intent.value = mode
+  if (custom.value) {
+    // Повторный выбор расчётного варианта сбрасывает только ручную калорийность.
+    custom.value.settings = { ...custom.value.settings, mode, calorieSource: 'dri2023-v1' }
   }
-  emit('save', update)
+}
+
+function edit(goals: Goals, settings: PlanSettings) {
+  if (props.saving) return
+  if (!result.value) {
+    emit('save', planUpdate({ goals, settings }, props.plan, props.today))
+    return
+  }
+  custom.value = { goals, settings }
+  manual.value = false
+}
+function apply() {
+  if (props.saving || !result.value || !answers.value || invalidGrams.value) return
+  emit('save', planUpdate(result.value, props.plan, props.today, {
+    answers: answers.value, remember: remember.value, logWeight: logWeight.value, targetG: targetG.value,
+  }))
 }
 </script>
 
@@ -184,12 +212,12 @@ function save(goals: Goals) {
     :inert="manual" :aria-hidden="manual || undefined">
     <div class="wrap">
       <div class="rail">
-        <button v-if="stage !== 'current' && (!first || step > 1)" class="back" aria-label="Назад"
+        <button v-if="step && (step > 1 || (!first && !maintain))" class="back" aria-label="Назад"
           :disabled="saving" @click="back"><ArrowLeft :size="22" /></button>
         <span v-else class="tag">{{ first ? 'Дневные цели' : 'Профиль' }}</span>
-        <template v-if="stage !== 'current'">
-          <span class="meter" aria-hidden="true"><i v-for="i in 3" :key="i" :class="{ done: step >= i }"></i></span>
-          <small class="progress-label">Шаг {{ step }} из 3</small>
+        <template v-if="step">
+          <span class="meter" aria-hidden="true"><i v-for="i in 4" :key="i" :class="{ done: step >= i }"></i></span>
+          <small class="progress-label">Шаг {{ step }} из 4</small>
         </template>
         <button class="plain" :disabled="saving" @click="close">{{ first ? 'Пропустить' : 'Закрыть' }}</button>
       </div>
@@ -197,17 +225,17 @@ function save(goals: Goals) {
       <h1 id="plan-heading">{{ comparing ? 'Что изменится' : stages[stage] }}</h1>
 
       <section v-if="stage === 'intent'">
-        <p class="lead">Оценим, сколько калорий, белков, жиров и углеводов нужно на день.</p>
+        <p class="lead">Выберите режим питания. Его можно поменять в любой момент, сохранив цель по весу.</p>
         <div class="targets">
-          <button v-for="c in choices" :key="c.key" :aria-pressed="intent === c.key" @click="intent = c.key">
-            <span class="badge" :style="{ '--tone': c.tone }"><component :is="c.icon" :size="22" /></span>
+          <button v-for="c in modes" :key="c.key" :aria-pressed="intent === c.key" @click="select(c.key)">
+            <span class="badge" :style="{ '--tone': c.tone }"><component :is="icons[c.key]" :size="22" /></span>
             <b>{{ c.label }}</b>
             <span class="mark"><Check v-if="intent === c.key" :size="14" :stroke-width="3" /></span>
           </button>
         </div>
       </section>
 
-      <form v-else-if="stage === 'details'" id="goal-details" @submit.prevent="calculate" @input="validation = ''">
+      <form v-else-if="stage === 'details'" id="goal-details" @submit.prevent="validateDetails" @input="validation = ''">
         <button class="change-line" type="button" @click="go('intent')">{{ intentLabel }} <ChevronRight :size="17" /></button>
         <div class="titleline"><h2>Данные для расчёта</h2><span>19+</span></div>
         <div class="paper basics">
@@ -231,14 +259,19 @@ function save(goals: Goals) {
               Взять последний вес
             </button>
           </div>
-          <label v-if="intent !== 'keep'" class="target-field">
+          <label class="target-field">
             Желаемый вес
             <span><input v-model="form.target" aria-label="Желаемый вес" type="text" inputmode="decimal"
               placeholder="По желанию" autocomplete="off" />кг</span>
           </label>
+          <small class="note">Цель на графике веса. Указывать срок не нужно.</small>
           <small v-if="saved" class="note">Проверьте возраст и другие данные перед расчётом.</small>
         </div>
-        <div class="titleline"><h2>Обычная активность</h2></div>
+        <p class="note">При беременности, грудном вскармливании или лечебном питании обсудите цели со специалистом и введите их вручную.</p>
+      </form>
+
+      <section v-else-if="stage === 'activity'">
+        <p class="lead">Как проходит ваша обычная неделя? Учитывайте работу, прогулки и регулярные тренировки.</p>
         <div class="paper activity-choices">
           <button v-for="a in activities" :key="a.level" type="button" :aria-label="a.name" :aria-pressed="level === a.level"
             @click="level = a.level; validation = ''">
@@ -247,60 +280,80 @@ function save(goals: Goals) {
             <span class="mark"><Check v-if="level === a.level" :size="14" :stroke-width="3" /></span>
           </button>
         </div>
-        <p class="note">При беременности, грудном вскармливании или лечебном питании обсудите цели со специалистом и введите их вручную.</p>
-        <p v-if="validation" ref="warning" class="warn" role="alert">{{ validation }}</p>
-      </form>
-
-      <section v-else-if="result" :inert="saving">
-        <p class="lead">{{ intentLabel }}</p>
-        <GoalSummary :goals="result.goals" :previous="hasGoals ? goals : undefined" />
-        <p v-if="comparing" class="note">
-          {{ changed ? 'Новые калории и БЖУ заменят текущие значения, в том числе заданные вручную. Шаги и клетчатка сохранятся.'
-            : 'Расчёт совпадает с текущими целями.' }}
-        </p>
-        <div class="paper breakdown">
-          <button @click="go('intent')"><span>Цель</span><b>{{ intentLabel }}</b><ChevronRight :size="16" /></button>
-          <button @click="go('details')">
-            <span>Параметры</span><b>{{ years.format(result.answers.age) }} · {{ form.height }} см · {{ kg(result.weightG) }} кг</b>
-            <ChevronRight :size="16" />
-          </button>
-          <button @click="go('details')">
-            <span>Активность</span><b>{{ activities[result.answers.level].name }}</b><ChevronRight :size="16" />
-          </button>
-          <button v-if="result.targetG || (result.targetG === null && plan.targetG)" @click="go('details')">
-            <span>Желаемый вес</span><b>{{ result.targetG ? kg(result.targetG) + ' кг' : 'Убрать цель' }}</b><ChevronRight :size="16" />
-          </button>
-        </div>
-        <details>
-          <summary>Как получились эти цифры?</summary>
-          <p>Для поддержания веса получается примерно {{ quantity(result.maintenance) }} ккал.
-            Расчёт по формулам DRI учитывает пол, возраст, рост, вес и активность. Индивидуальная потребность может отличаться.
-            <a href="https://www.canada.ca/en/health-canada/services/food-nutrition/healthy-eating/dietary-reference-intakes/tables/equations-estimate-energy-requirement.html"
-              target="_blank" rel="noopener noreferrer">Формулы Health Canada</a>
-          </p>
-          <p v-if="result.shift">Для {{ result.shift > 0 ? 'набора веса добавили' : 'снижения веса вычли' }}
-            {{ quantity(Math.abs(result.shift)) }} ккал. Дневник предлагает поправку около 10%, до 300 ккал.</p>
-          <p>По умолчанию белки дают 20% энергии, жиры 30%, углеводы 50%. Любую цель можно изменить вручную.</p>
-        </details>
-        <label class="remember">
-          <input v-model="remember" type="checkbox" aria-label="Запомнить параметры" />
-          <span>Запомнить параметры
-            <small v-if="saved && !remember" class="warn">При сохранении удалим анкету с сервера.</small>
-            <small v-else>Сохраним ответы на сервере для следующего пересчёта только с вашего согласия.</small>
-          </span>
-        </label>
-        <label v-if="result.weightG !== todayG" class="remember">
-          <input v-model="logWeight" type="checkbox" aria-label="Записать вес за сегодня" />
-          <span>Записать вес за сегодня
-            <small v-if="todayG">Заменить {{ kg(todayG) }} кг на {{ kg(result.weightG) }} кг в измерениях.</small>
-            <small v-else>Добавить {{ kg(result.weightG) }} кг на график веса.</small>
-          </span>
-        </label>
+        <p class="note">Привычная активность войдёт в дневную норму. Шаги в дневнике не прибавят калории повторно.</p>
       </section>
 
-      <section v-else>
+      <section v-else-if="stage === 'result' && answers" :inert="saving">
+        <PlanChoices :options="options" :selected="result && !isCustom ? intent : null" @select="select" />
+        <p v-if="!result" role="alert" class="warn">Выберите доступный режим или укажите калории вручную.</p>
+        <template v-else>
+          <p v-if="isCustom" class="lead">{{ result.goals.goal === null ? 'Без цели по калориям' : 'Своя норма' }} · {{ intentLabel?.toLowerCase() }}</p>
+          <GoalSummary :goals="result.goals" :previous="hasGoals ? goals : undefined" />
+          <p v-if="invalidGrams" class="warn" role="alert">При этой калорийности одна из долей даёт меньше 1 г. Измените доли БЖУ.</p>
+          <p v-if="estimate && !isCustom" class="calculation">
+            Поддержание ≈ {{ quantity(estimate.maintenance) }} ккал
+            <span v-if="estimate.shift"> · {{ estimate.shift > 0 ? '+' : '−' }}{{ quantity(Math.abs(estimate.shift)) }} ккал</span>
+          </p>
+          <p v-if="result.settings.ratios" class="note">
+            Доли БЖУ · {{ [result.settings.ratios.protein, result.settings.ratios.fat, result.settings.ratios.carbs]
+              .map(v => (v / 10).toLocaleString('ru-RU') + '%').join(' / ') }}
+          </p>
+          <p v-else class="note">Цели в граммах сохраняются при смене калорийности.</p>
+          <button class="edit-plan plain" @click="manual = true"><PencilLine :size="16" />Изменить калории и БЖУ</button>
+          <div class="paper breakdown">
+            <button @click="go('details')">
+              <span>Параметры</span><b>{{ years.format(answers.age) }} · {{ form.height }} см · {{ kg(weightG) }} кг</b>
+              <ChevronRight :size="16" />
+            </button>
+            <button @click="go('activity')">
+              <span>Активность</span><b>{{ activities[answers.level].name }}</b><ChevronRight :size="16" />
+            </button>
+            <button @click="go('details')">
+              <span>Желаемый вес</span><b>{{ targetG ? kg(targetG) + ' кг' : plan.targetG ? 'Убрать цель' : 'Не задан' }}</b><ChevronRight :size="16" />
+            </button>
+          </div>
+          <p v-if="conflict" class="note">Желаемый вес и режим питания сейчас имеют разные направления. Можно сохранить их независимо или исправить вес.</p>
+          <p v-else-if="targetG && intent === 'keep'" class="note">Желаемый вес останется на графике во время поддержания.</p>
+          <details>
+            <summary>Как посчитали?</summary>
+            <p>Оценка поддержания по формулам DRI учитывает пол, возраст, рост, текущий вес и активность. Индивидуальный расход может отличаться.
+              <a href="https://www.canada.ca/en/health-canada/services/food-nutrition/healthy-eating/dietary-reference-intakes/tables/equations-estimate-energy-requirement.html"
+                target="_blank" rel="noopener noreferrer">Формулы Health Canada</a>
+            </p>
+            <p v-if="isCustom">Чтобы вернуться к расчёту, выберите режим выше.</p>
+            <p v-else>Для снижения и набора дневник предлагает поправку около 10%, до 300 ккал. Фактический дефицит и темп изменения веса могут отличаться.</p>
+          </details>
+          <label class="remember">
+            <input v-model="remember" type="checkbox" aria-label="Запомнить параметры" />
+            <span>Запомнить параметры
+              <small v-if="saved && !remember" class="warn">При сохранении удалим анкету с сервера.</small>
+              <small v-else>Сохраним ответы на сервере для следующего пересчёта только с вашего согласия.</small>
+            </span>
+          </label>
+          <label v-if="weightG !== todayG" class="remember">
+            <input v-model="logWeight" type="checkbox" aria-label="Записать вес за сегодня" />
+            <span>Записать вес за сегодня
+              <small v-if="todayG">Заменить {{ kg(todayG) }} кг на {{ kg(weightG) }} кг в измерениях.</small>
+              <small v-else>Добавить {{ kg(weightG) }} кг на график веса.</small>
+            </span>
+          </label>
+        </template>
+      </section>
+
+      <section v-else-if="stage === 'current'">
+        <p v-if="currentMode || plan.settings.calorieSource" class="lead">
+          {{ [currentMode, plan.settings.calorieSource === 'manual' ? 'Своя норма' :
+            plan.settings.calorieSource ? 'По расчёту' : ''].filter(Boolean).join(' · ') }}
+        </p>
         <GoalSummary v-if="hasGoals || goals.fiberGoal !== null || goals.stepsGoal !== null" :goals="goals" />
         <p v-else class="lead">Цели ещё не заданы. Рассчитайте их по своим параметрам или заполните вручную.</p>
+        <p v-if="goals.goal !== null" class="note">{{ plan.settings.ratios ? 'БЖУ заданы в процентах. При смене калорий пересчитаем граммы.' :
+          'Цели по БЖУ можно настроить в граммах или процентах.' }}</p>
+        <p class="note">Изменения вступят в силу с сегодняшнего дня. Записи за прошлые дни сохранятся.</p>
+      </section>
+
+      <section v-else-if="stage === 'parameters'">
+        <p v-if="!saved" class="lead">Ответы не сохранены. Вы можете рассчитать норму без сохранения анкеты.</p>
         <div v-if="saved" class="paper saved">
           <strong>Сохранённые параметры</strong>
           <small>{{ saved.sex === 'm' ? 'Мужской' : 'Женский' }} · {{ years.format(saved.age) }} ·
@@ -317,30 +370,34 @@ function save(goals: Goals) {
           <strong>Последний вес · {{ kg(latest.weightG) }} кг</strong>
           <small>Измерение за {{ shortDate(latest.day, today) }} можно выбрать при пересчёте.</small>
         </div>
-        <p class="note">Изменения вступят в силу после сохранения с сегодняшнего дня.</p>
       </section>
 
-      <footer :class="{ pinned: stage === 'intent' || stage === 'current' }">
+      <p v-if="validation" ref="warning" class="warn" role="alert">{{ validation }}</p>
+      <footer :class="{ pinned: !step || step === 1 }">
         <p v-if="error && !manual" role="alert" class="warn">{{ error }}</p>
-        <button v-if="stage === 'current'" class="cta" :disabled="saving" @click="go(saved ? 'details' : 'intent')">
-          <Calculator :size="19" /> Пересчитать
+        <button v-if="!step" class="cta" :disabled="saving || forget" @click="recalculate">
+          <Calculator :size="19" /> {{ stage === 'current' ? 'Пересчитать' : saved ? 'Изменить параметры' : 'Рассчитать норму' }}
         </button>
         <button v-else-if="stage === 'intent'" class="cta" :disabled="saving" @click="go('details')">
           Далее <ArrowRight :size="18" />
         </button>
         <button v-else-if="stage === 'details'" class="cta" :disabled="saving" form="goal-details" type="submit">
+          Далее <ArrowRight :size="18" />
+        </button>
+        <button v-else-if="stage === 'activity'" class="cta" :disabled="saving" @click="calculate">
           Рассчитать <ArrowRight :size="18" />
         </button>
-        <button v-else-if="result" class="cta" :disabled="saving" @click="save(result.goals)">
-          {{ hasGoals ? 'Сохранить изменения' : 'Сохранить цели' }}
+        <button v-else-if="result" class="cta" :disabled="saving || invalidGrams" @click="apply">
+          Применить с сегодняшнего дня
         </button>
-        <button class="plain" :disabled="saving" @click="manual = true">
-          <PencilLine :size="16" />{{ stage === 'current' || result ? 'Изменить вручную' : 'Ввести вручную' }}
+        <button v-if="!result && stage !== 'parameters'" class="plain" :disabled="saving" @click="manual = true">
+          <PencilLine :size="16" />{{ stage === 'current' ? 'Изменить вручную' : 'Ввести вручную' }}
         </button>
       </footer>
     </div>
   </div>
-  <GoalsSheet v-model="manual" :goals="result?.goals ?? goals" :original="goals" :error="error" :saving="saving" @save="save" />
+  <GoalsSheet v-model="manual" :goals="result?.goals ?? goals" :original="goals" :settings="manualSettings"
+    :preview="!!result" :error="error" :saving="saving" @save="edit" />
 </template>
 
 <style scoped>
@@ -399,13 +456,15 @@ h2 { font-size: 17px; }
 .recent .plain, .remove { min-height: 34px; font-size: 13px; }
 input[type=text] { width: 100%; min-width: 0; font-size: 16px; line-height: 1.4; font-weight: 780; outline: none; color: var(--ink); }
 input::placeholder { font-size: 13px; font-weight: 620; }
-.activity-choices button { padding: 11px 14px; min-height: 59px; font-size: 14px; }
+.activity-choices button { padding: 16px 14px; min-height: 59px; font-size: 14px; }
 .activity-choices button + button, .breakdown button + button { border-top: 1px solid var(--hairline); }
 .activity-choices button[aria-pressed=true] { background: color-mix(in srgb, var(--tint) 62%, var(--surface)); }
 .activity-choices button > svg { color: var(--accent); }
 .activity-choices small, .note, .warn, details p, .remember small { font-size: 13px; line-height: 1.5; color: var(--subtle); }
 .note, .warn { margin: 12px 2px 0; text-align: left; }
 .warn, .remove { color: var(--danger); font-weight: 700; }
+.calculation { font-size: 14px; color: var(--subtle); }
+.edit-plan { min-height: 42px; margin: 4px auto; }
 .saved { margin-top: 12px; }
 .saved small { margin-top: 6px; }
 .saved button { margin-top: 8px; }
@@ -429,8 +488,8 @@ footer .warn { margin: 0 0 12px; }
 .cta { border-radius: 28px; min-height: 52px; color: white; background: var(--primary); font-size: 16px; font-weight: 750; }
 @media (max-width: 365px) {
   .rail { gap: 9px; }
-  .progress-label { display: none; }
-  .tag { white-space: nowrap; }
+  .progress-label { font-size: 11px; }
+  .tag { white-space: nowrap; font-size: 12px; }
   .rail .plain { font-size: 12px; }
   .numbers { gap: 5px; }
   .numbers label span { padding: 9px 6px; }

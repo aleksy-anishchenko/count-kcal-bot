@@ -39,6 +39,6 @@ addEntry(110, 'Обед', [
 
 const server = createMiniAppServer({
   botUsername: 'KcalDiaryBot', botToken: 'test-token', dist: resolve('dist'),
-  policy: { ownerId: 101, allowedUserIds: [102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112], miniAppUrl: 'http://127.0.0.1:13082' },
+  policy: { ownerId: 101, allowedUserIds: [102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115], miniAppUrl: 'http://127.0.0.1:13082' },
 })
 await server.listen({ host: '127.0.0.1', port: 13082 })

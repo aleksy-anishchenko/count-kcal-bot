@@ -4,7 +4,7 @@ import { ArrowRight, ChevronRight, Pencil, Scale } from '@lucide/vue'
 import { Button as VanButton, Loading as VanLoading, showToast } from 'vant'
 import type { Measurement, Plan, TargetUpdate, WeightUpdate } from '../api'
 import { dateLabel, shiftDay } from '../diary'
-import { kg, parseWeight, shortDate, type Period } from '../weights'
+import { kg, offerMaintenance, parseWeight, shortDate, type Period } from '../weights'
 import Sheet from './Sheet.vue'
 import WeightChart from './WeightChart.vue'
 
@@ -20,6 +20,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   weights: []
   plan: []
+  maintain: []
   retry: []
   modal: [open: boolean]
   weight: [update: WeightUpdate]
@@ -38,6 +39,8 @@ const deleting = ref(false)
 const grams = computed(() => parseWeight(value.value))
 const isTarget = computed(() => panel.value === 'target')
 const editingTimeline = computed(() => props.page === 'Статистика' && panel.value === 'edit')
+const suggestMaintenance = computed(() => offerMaintenance(props.plan))
+const latestSaved = computed(() => date.value === props.plan.latest?.day && grams.value === props.plan.latest.weightG)
 const previous = ref<number | null>(null)
 
 // Пока форма открыта, фоновое обновление не меняет ни дату, ни вес, ни версию для записи.
@@ -107,14 +110,20 @@ defineExpose({ back, saved })
     <b>{{ plan.weightG === null ? 'Записать' : kg(plan.weightG) + ' кг' }}</b>
     <Pencil :size="15" class="accent" />
   </button>
-  <button v-else-if="page === 'Профиль'" class="paper row weight-row weight-profile" aria-label="Мой вес" @click="emit('weights')">
+  <button v-else-if="page === 'Профиль'" class="paper row weight-row weight-profile" aria-label="Вес и цель" @click="emit('weights')">
     <span class="setting-icon"><Scale :size="20" /></span>
-    <span class="grow">Мой вес
+    <span class="grow">Вес и цель
       <small>{{ plan.latest ? kg(plan.latest.weightG) + ' кг · ' + shortDate(plan.latest.day, today) : 'Записей пока нет' }}{{ plan.targetG ? ' · цель ' + kg(plan.targetG) + ' кг' : '' }}</small>
     </span>
     <ChevronRight class="chevron" :size="18" />
   </button>
-  <WeightChart v-else-if="entries" v-model:period="period" :today="today" :plan="plan" :entries="entries" @edit="edit" />
+  <WeightChart v-else-if="entries" v-model:period="period" :today="today" :plan="plan" :entries="entries" @edit="edit">
+    <template #goalAction>
+      <button v-if="!open && suggestMaintenance" class="text-btn" :disabled="saving" @click="emit('maintain')">
+        Рассчитать поддержание <ArrowRight :size="16" />
+      </button>
+    </template>
+  </WeightChart>
   <section v-else-if="error && !open" role="alert" class="load-error">
     <p>{{ error }}</p>
     <button @click="emit('retry')">Повторить</button>
@@ -124,9 +133,17 @@ defineExpose({ back, saved })
   <Sheet v-model="open" :title="panel ? titles[panel] : ''" :locked="saving">
     <div v-if="panel === 'saved' && grams !== null" class="saved">
       <strong>{{ kg(grams) }} кг · {{ dateLabel(date) }}</strong>
-      <p class="note">Калории и БЖУ остались прежними.<template v-if="date === plan.latest?.day"> Можно подставить этот вес в расчёт и сравнить результат.</template></p>
+      <p class="note">
+        <template v-if="latestSaved && suggestMaintenance">Цель по весу достигнута. Калории и БЖУ пока не изменились.</template>
+        <template v-else>
+          Калории и БЖУ остались прежними.<template v-if="latestSaved"> Можно подставить этот вес в расчёт и сравнить результат.</template>
+        </template>
+      </p>
       <VanButton class="primary" round block @click="back">Готово</VanButton>
-      <button v-if="date === plan.latest?.day" class="text-btn" @click="back(); emit('plan')">
+      <button v-if="latestSaved && suggestMaintenance" class="text-btn" @click="back(); emit('maintain')">
+        Рассчитать поддержание <ArrowRight :size="16" />
+      </button>
+      <button v-else-if="latestSaved" class="text-btn" @click="back(); emit('plan')">
         Проверить дневные цели <ArrowRight :size="16" />
       </button>
     </div>

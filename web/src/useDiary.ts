@@ -1,6 +1,7 @@
 import { onUnmounted, ref, shallowRef, watch, type Ref } from 'vue'
 import { showToast } from 'vant'
 import { api, AppError, type Diary, type Measurement } from './api'
+import type { Period } from './weights'
 
 /** Дневник, данные графика и сохранение работают с одной сессией Telegram. */
 export function useDiary(session: string, chosen: Ref<string | undefined>, showWeights: Ref<boolean>,
@@ -12,6 +13,7 @@ export function useDiary(session: string, chosen: Ref<string | undefined>, showW
   const saveError = ref('')
   const weights = shallowRef<Measurement[] | null>(null)
   const weightsError = ref('')
+  const period = ref<Period>(7)
   let reading = 0
   let chart = 0
   let closed = false
@@ -29,7 +31,7 @@ export function useDiary(session: string, chosen: Ref<string | undefined>, showW
     busy.value = true
     failed.value = false
     try {
-      const next = await api.diary(session, chosen.value)
+      const next = await api.diary(session, chosen.value, period.value)
       if (request === reading) data.value = next
     } catch (e) {
       if (request === reading && !lostAccess(e)) failed.value = true
@@ -86,5 +88,10 @@ export function useDiary(session: string, chosen: Ref<string | undefined>, showW
     ++reading
     ++chart
   })
-  return { data, busy, saving, failed, saveError, weights, weightsError, load, loadWeights, save, lostAccess }
+  function changePeriod(days: Period) {
+    if (days === period.value && !failed.value) return
+    period.value = days
+    void load()
+  }
+  return { data, busy, saving, failed, saveError, weights, weightsError, load, loadWeights, changePeriod, save, lostAccess }
 }

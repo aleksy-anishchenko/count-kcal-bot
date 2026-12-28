@@ -7,6 +7,8 @@ import {
 } from '@lucide/vue'
 import { api, type Access, type Diary, type PlanUpdate, type Visibility, type TargetUpdate, type WeightUpdate } from '../api'
 import type { Answers } from '../planning'
+import type { GoalEntry } from '../goalPlan'
+import { offerMaintenance } from '../weights'
 import { useDiary } from '../useDiary'
 import { visibilitySummary } from '../metrics'
 import { city } from '../cities'
@@ -35,13 +37,13 @@ const chosen = ref<string>()
 const section = ref<'Питание' | 'Вес'>('Питание')
 const showWeights = computed(() => tab.value === 'Статистика' && section.value === 'Вес')
 const { session } = props.access
-const { data, busy, saving, failed, saveError, weights, weightsError, load, loadWeights, save, lostAccess } =
+const { data, busy, saving, failed, saveError, weights, weightsError, load, loadWeights, changePeriod, save, lostAccess } =
   useDiary(session, chosen, showWeights, reason => emit('denied', reason))
 const day = computed(() => data.value?.days.at(-1))
 const isToday = computed(() => day.value ? day.value.day === data.value?.today : !chosen.value)
 const sheet = ref<'visibility' | 'steps'>()
 const confirmOpen = ref(false)
-const wizard = shallowRef<{ snapshot: Diary; first: boolean; answers: Answers | null }>()
+const wizard = shallowRef<{ snapshot: Diary; first: boolean; answers: Answers | null; entry: GoalEntry }>()
 const form = ref<InstanceType<typeof GoalWizard>>()
 const weightPanel = ref<InstanceType<typeof WeightPanel>>()
 const weightOpen = ref(false)
@@ -55,17 +57,18 @@ let initial = true
 watch(data, diary => {
   if (!initial || !diary) return
   initial = false
-  if (diary.plan.setup === 'new') wizard.value = { snapshot: diary, first: true, answers: null }
+  if (diary.plan.setup === 'new') wizard.value = { snapshot: diary, first: true, answers: null, entry: 'current' }
 })
 
-async function openGoals() {
+async function openGoals(entry: GoalEntry = 'current') {
   const snapshot = data.value
   if (!snapshot || opening.value || saving.value) return
   opening.value = true
   saveError.value = ''
   try {
-    const answers = snapshot.plan.hasAnswers ? (await api.answers(session)).answers : null
-    if (opening.value) wizard.value = { snapshot, first: false, answers }
+    // Ручное редактирование не требует запроса анкеты с личными данными.
+    const answers = entry !== 'current' && snapshot.plan.hasAnswers ? (await api.answers(session)).answers : null
+    if (opening.value) wizard.value = { snapshot, first: false, answers, entry }
   } catch (e) {
     if (!lostAccess(e)) showToast('Не удалось загрузить анкету. Попробуйте ещё раз.')
   } finally {
@@ -193,14 +196,14 @@ onUnmounted(() => {
         <WeightPanel v-if="(tab === 'Дневник' && data.visible.weight) || showWeights || tab === 'Профиль'"
           ref="weightPanel" :key="tab" :page="tab" :today="data.today" :day="day.day" :plan="data.plan"
           :entries="weights" :error="weightOpen ? saveError : weightsError" :saving="saving"
-          @weights="section = 'Вес'; navigate('Статистика')" @plan="openGoals" @retry="loadWeights"
+          @weights="section = 'Вес'; navigate('Статистика')" @plan="openGoals()" @maintain="openGoals('maintain')" @retry="loadWeights"
           @modal="weightOpen = $event; saveError = ''" @weight="saveWeight" @target="saveWeight" />
-        <section v-if="data.plan.suggestReview && ((tab === 'Дневник' && isToday && data.visible.weight) || showWeights)"
+        <section v-if="data.plan.suggestReview && ((tab === 'Дневник' && isToday && data.visible.weight) || (showWeights && !offerMaintenance(data.plan)))"
           class="review-plan paper">
           <h2><Calculator :size="18" />Пересчитать цели?</h2>
           <p>Вес изменился с последнего расчёта. Можно сравнить новый план с текущим и решить, менять ли его.</p>
           <div>
-            <button type="button" :disabled="saving" @click="openGoals">Сравнить</button>
+            <button type="button" :disabled="saving" @click="openGoals('recalculate')">Сравнить</button>
             <button type="button" :disabled="saving" @click="setup('dismiss')">Позже</button>
           </div>
         </section>
@@ -221,15 +224,21 @@ onUnmounted(() => {
           </section>
         </template>
 
-        <WeekChart v-if="tab === 'Статистика' && !showWeights" :days="data.days" @select="navigate('Дневник', $event)" />
+        <WeekChart v-if="tab === 'Статистика' && !showWeights" :days="data.days" :aria-busy="busy"
+          @period="changePeriod" @select="navigate('Дневник', $event)" />
       </template>
 
       <section v-show="tab === 'Профиль'" class="personal">
         <ThemePicker />
         <div v-if="data" class="paper">
-          <button class="row" aria-label="Дневные цели" @click="openGoals">
+          <button class="row" aria-label="Калории и БЖУ" @click="openGoals()">
             <span class="setting-icon"><Target :size="20" /></span>
-            <span class="grow">Дневные цели<small>{{ goalsSummary(data) }}</small></span>
+            <span class="grow">Калории и БЖУ<small>{{ goalsSummary(data) }}</small></span>
+            <ChevronRight class="chevron" :size="18" />
+          </button>
+          <button class="row" aria-label="Параметры расчёта" @click="openGoals('parameters')">
+            <span class="setting-icon"><Calculator :size="20" /></span>
+            <span class="grow">Параметры расчёта<small>{{ data.plan.hasAnswers ? 'Посмотреть, изменить или удалить' : 'Заполнить анкету' }}</small></span>
             <ChevronRight class="chevron" :size="18" />
           </button>
           <button class="row" aria-label="Показатели на экране" @click="edit('visibility')">
@@ -254,8 +263,8 @@ onUnmounted(() => {
       </button>
     </nav>
     <div v-if="opening" class="opening" role="status"><VanLoading color="var(--primary)">Открываем цели</VanLoading></div>
-    <GoalWizard v-if="wizard && data" ref="form" :first="wizard.first" :goals="wizard.snapshot" :today="wizard.snapshot.today"
-      :plan="wizard.snapshot.plan" :answers="wizard.answers" :saving="saving" :error="saveError"
+    <GoalWizard v-if="wizard && data" :key="wizard.entry" ref="form" :first="wizard.first" :entry="wizard.entry" :goals="wizard.snapshot" :today="wizard.snapshot.today"
+      :plan="wizard.snapshot.plan" :answers="wizard.answers" :saving="saving || opening" :error="saveError" @recalculate="openGoals('recalculate')"
       @skip="setup('skip')" @forget="setup('forget')" @save="saveGoal" @close="closeGoals"/>
     <template v-if="data && day">
       <VisibilitySheet :model-value="sheet === 'visibility'" :visible="data.visible" :error="saveError" :saving="saving"
@@ -276,5 +285,5 @@ onUnmounted(() => {
 .review-plan p { color: var(--subtle); font-size: 14px; margin: 6px 0; }
 .review-plan button { font-size: 14px; font-weight: 760; color: var(--accent); min-height: 40px; }
 .review-plan button + button { margin-left: auto; color: var(--subtle); }
-.opening { position: fixed; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--page) 90%, transparent); z-index: 25; }
+.opening { position: fixed; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--page) 90%, transparent); z-index: 95; }
 </style>

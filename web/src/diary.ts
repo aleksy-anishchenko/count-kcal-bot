@@ -32,7 +32,7 @@ export function goalsSummary({ goal, macroGoals: { protein, fat, carbs }, fiberG
 }
 
 // Последний день на графике ещё идёт. Дни без записей не считаются днями с нулём калорий.
-export function weeklyAverage(days: Day[]) {
+export function dailyAverage(days: Day[]) {
   const recorded = days.slice(0, -1).filter(d => d.foodCount && complete(d) && d.kcal !== null)
   return recorded.length ? recorded.reduce((sum, d) => sum + (d.kcal ?? 0), 0) / recorded.length : null
 }

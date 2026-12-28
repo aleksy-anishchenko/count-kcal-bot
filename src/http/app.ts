@@ -13,7 +13,7 @@ import {
   type DiaryGoals, type GoalUpdate, type MacroGoals, type VisibilityUpdate,
 } from '../db/profiles.ts';
 import { getDaySteps, saveDaySteps } from '../db/steps.ts';
-import { isAnswers } from '../planning.ts';
+import { isAnswers, isPlanSettings } from '../planning.ts';
 import { dayKey, formatTime, isDayKey, lastDays } from '../utils/days.ts';
 import { MAX_AGE_SECONDS, verifyTelegramInitData } from './telegram.ts';
 
@@ -66,13 +66,14 @@ function isWeight(value: unknown): value is number {
 
 // Старый клиент присылает только цели. Для любых новых полей нужны и ревизия, и дата.
 function planOptions(body: GoalBody): PlanOptions | null | undefined {
-  const { revision, effectiveDay, answers, initialWeightG, targetG } = body;
-  if ([revision, effectiveDay, answers, initialWeightG, targetG].every(v => v === undefined)) return undefined;
+  const { revision, effectiveDay, answers, initialWeightG, targetG, settings } = body;
+  if ([revision, effectiveDay, answers, initialWeightG, targetG, settings].every(v => v === undefined)) return undefined;
   if (!isRevision(revision) || !isDayKey(effectiveDay)) return null;
+  if (settings !== undefined && !isPlanSettings(settings)) return null;
   if (answers !== undefined && answers !== null && !isAnswers(answers)) return null;
   if (initialWeightG !== undefined && !isWeight(initialWeightG)) return null;
   if (targetG !== undefined && targetG !== null && !isWeight(targetG)) return null;
-  return { revision, effectiveDay, answers, initialWeightG, targetG };
+  return { revision, effectiveDay, answers, initialWeightG, targetG, settings };
 }
 
 function planResponse(reply: FastifyReply, error: PlanError | undefined, result: object = { ok: true }) {
@@ -168,7 +169,7 @@ export function createMiniAppServer({ botUsername, botToken, policy, dist, hasMa
     return { status: 'ready', chatUrl, session: session.readyToken };
   });
 
-  app.post<{ Body: { day?: unknown } }>('/api/diary', (request, reply) => {
+  app.post<{ Body: { day?: unknown; period?: unknown } }>('/api/diary', (request, reply) => {
     const session = memberSession(request, reply);
     if (!session) return reply;
     const body = request.body;
@@ -179,10 +180,11 @@ export function createMiniAppServer({ botUsername, botToken, policy, dist, hasMa
     if (!profile) return reply.code(403).send({ error: 'private' });
     const { timeZone, goal, macroGoals, fiberGoal, stepsGoal, visible } = profile;
     const today = dayKey(new Date(), timeZone);
-    const { day = today } = body ?? {};
+    const { day = today, period = 7 } = body ?? {};
     if (!isDayKey(day) || day > today) return reply.code(400).send({ error: 'day' });
+    if (period !== 7 && period !== 30 && period !== 90) return reply.code(400).send({ error: 'period' });
 
-    const dates = lastDays(7, day);
+    const dates = lastDays(period, day);
     const history = goalsForDays(session.id, dates, today, profile);
     const days = getDaySummaries(session.id, dates).map((summary, i) => ({ ...summary, goal: history[i]?.goal ?? null }));
     const plan = getPlan(session.id, day, today);

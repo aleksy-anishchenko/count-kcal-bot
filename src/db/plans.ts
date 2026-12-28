@@ -1,15 +1,15 @@
-import type { Answers } from '../planning.ts';
+import { emptySettings, estimate, isPlanSettings, macrosFromRatios, type Answers, type PlanSettings } from '../planning.ts';
 import { dayKey, lastDays } from '../utils/days.ts';
 import { db, transaction } from './connection.ts';
-import { getUserProfile, type DiaryGoals, type GoalUpdate } from './profiles.ts';
+import { getUserProfile, type DiaryGoals, type GoalUpdate, type MacroGoals } from './profiles.ts';
 
 type Measurement = { day: string; weightG: number };
 type Setup = 'new' | 'skipped' | 'done';
 export type PlanOptions = {
   revision: number; effectiveDay: string; answers?: Answers | null;
-  initialWeightG?: number; targetG?: number | null;
+  initialWeightG?: number; targetG?: number | null; settings?: PlanSettings;
 };
-export type PlanError = 'private' | 'changed' | 'day';
+export type PlanError = 'private' | 'changed' | 'day' | 'goal';
 const reviewThresholdG = 3000;
 
 const versions = db.prepare(`
@@ -45,7 +45,7 @@ export function goalsForDays(userId: number, days: string[], today: string, prof
 }
 
 const summary = db.prepare(`
-  SELECT p.goal_setup AS setup, p.plan_revision AS revision, p.target_g AS targetG,
+  SELECT p.goal_setup AS setup, p.plan_revision AS revision, p.target_g AS targetG, p.plan_settings AS settings,
     p.goal_answers IS NOT NULL AS hasAnswers, json_extract(p.goal_answers, '$.weight') AS weightKg,
     p.kcal_goal AS goal, s.day AS startDay, s.weight_g AS startG, d.weight_g AS dismissedG,
     w.weight_g AS weightG
@@ -63,8 +63,16 @@ const weights = db.prepare(`
 `);
 const readAnswers = db.prepare('SELECT goal_answers FROM user_profiles WHERE user_id = ?');
 
+function parseSettings(raw: string | null): PlanSettings {
+  if (raw === null) return emptySettings;
+  const settings: unknown = JSON.parse(raw);
+  if (!isPlanSettings(settings)) throw new Error('Повреждены настройки плана');
+  return settings;
+}
+
 export function getPlan(userId: number, day: string, today: string) {
   const row = summary.get(today, day, userId) as {
+    settings: string | null;
     setup: Setup; revision: number; targetG: number | null; hasAnswers: number; weightKg: number | null;
     goal: number | null; startDay: string | null; startG: number | null; dismissedG: number | null; weightG: number | null;
   };
@@ -75,6 +83,7 @@ export function getPlan(userId: number, day: string, today: string) {
     (dismissedG === null || Math.abs(latest.weightG - dismissedG) >= reviewThresholdG);
   return {
     setup, revision, latest, targetG, weightG, hasAnswers: !!row.hasAnswers, suggestReview,
+    settings: parseSettings(row.settings),
     start: startDay && startG !== null ? { day: startDay, weightG: startG } : null,
   };
 }
@@ -88,16 +97,17 @@ export function recentWeights(userId: number, today: string) {
   return weights.all(userId, lastDays(90, today)[0], today) as Measurement[];
 }
 
-const revisionQuery = db.prepare('SELECT time_zone, plan_revision FROM user_profiles WHERE user_id = ?');
+const revisionQuery = db.prepare('SELECT time_zone, plan_revision, plan_settings FROM user_profiles WHERE user_id = ?');
 const advance = db.prepare('UPDATE user_profiles SET plan_revision = plan_revision + 1 WHERE user_id = ?');
 
 /** План, анкета и измерения используют одну ревизию, в том числе при работе с двух устройств. */
-function change(userId: number, revision: number | undefined, write: (today: string) => PlanError | undefined) {
+function change(userId: number, revision: number | undefined,
+  write: (today: string, settings: PlanSettings) => PlanError | undefined) {
   return transaction((): PlanError | undefined => {
     const row = revisionQuery.get(userId);
     if (!row) return 'private';
     if (revision !== undefined && revision !== row.plan_revision) return 'changed';
-    const error = write(dayKey(new Date(), String(row.time_zone)));
+    const error = write(dayKey(new Date(), String(row.time_zone)), parseSettings(row.plan_settings as string | null));
     if (error) return error;
     advance.run(userId);
   });
@@ -174,7 +184,7 @@ export function changeSetup(userId: number, revision: number, action: 'skip' | '
 
 const writeGoals = db.prepare(`
   UPDATE user_profiles SET kcal_goal = ?, protein_goal = ?, fat_goal = ?, carbs_goal = ?, fiber_goal = ?, steps_goal = ?,
-    goal_setup = 'done' WHERE user_id = ?
+    goal_setup = 'done', plan_settings = ? WHERE user_id = ?
 `);
 const snapshot = db.prepare(`
   INSERT INTO goal_versions(user_id, effective_day, kcal_goal, protein_goal, fat_goal, carbs_goal, fiber_goal, steps_goal)
@@ -184,14 +194,46 @@ const snapshot = db.prepare(`
     carbs_goal = excluded.carbs_goal, fiber_goal = excluded.fiber_goal, steps_goal = excluded.steps_goal
 `);
 
+function sameMacros(left: MacroGoals, right: MacroGoals) {
+  return left.protein === right.protein && left.fat === right.fat && left.carbs === right.carbs;
+}
+
+function checkSettings(previous: PlanSettings, profile: DiaryGoals, next: DiaryGoals, options?: PlanOptions): PlanError | undefined {
+  const settings = options?.settings;
+  if (!settings) {
+    // Устаревший редактор не знает о процентах и источнике расчёта. Разрешаем менять независимые поля.
+    if (previous.ratios && !sameMacros(profile.macroGoals, next.macroGoals)) return 'changed';
+    if ((previous.calorieSource || previous.ratios) && next.goal !== profile.goal) return 'changed';
+    if (previous.calorieSource === 'dri2023-v1' && options?.answers) return 'changed';
+    return;
+  }
+  const { mode, calorieSource, ratios } = settings;
+  if (next.goal === null) return calorieSource || ratios ? 'goal' : undefined;
+  // Неизвестный источник допустим только при сохранении прежней нормы старого профиля.
+  if (!calorieSource && (next.goal !== profile.goal || previous.calorieSource)) return 'goal';
+  if (ratios && !sameMacros(macrosFromRatios(next.goal, ratios), next.macroGoals)) return 'goal';
+  if (calorieSource === 'dri2023-v1') {
+    if (!mode) return 'goal';
+    // Без согласия ответы остаются на устройстве. Сервер сверяет расчёт только при их передаче.
+    if (options.answers) {
+      const result = estimate(options.answers);
+      if (mode !== options.answers.intent || 'error' in result || result.goal !== next.goal) return 'goal';
+    }
+  }
+}
+
 export function saveGoals(userId: number, update: GoalUpdate, options?: PlanOptions) {
-  return change(userId, options?.revision, today => {
+  return change(userId, options?.revision, (today, previous) => {
     if (options && options.effectiveDay !== today) return 'changed';
     const profile = getUserProfile(userId);
     if (!profile) return 'private';
     // У старых клиентов нет части полей. Снимок хранит все цели, включая очистку через null.
-    const { goal, macroGoals, fiberGoal, stepsGoal } = { ...profile, ...update };
-    writeGoals.run(goal, macroGoals.protein, macroGoals.fat, macroGoals.carbs, fiberGoal, stepsGoal, userId);
+    const next = { ...profile, ...update };
+    const error = checkSettings(previous, profile, next, options);
+    if (error) return error;
+    const { goal, macroGoals, fiberGoal, stepsGoal } = next;
+    writeGoals.run(goal, macroGoals.protein, macroGoals.fat, macroGoals.carbs, fiberGoal, stepsGoal,
+      JSON.stringify(options?.settings ?? previous), userId);
     snapshot.run(today, userId);
     if (options?.answers !== undefined) setAnswers.run(options.answers ? JSON.stringify(options.answers) : null, userId);
     if (options?.initialWeightG !== undefined) recordWeight(userId, today, options.initialWeightG);

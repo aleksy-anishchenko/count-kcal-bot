@@ -4,6 +4,35 @@ import { test } from 'node:test';
 import { dayKey } from '../utils/days.ts';
 import { MIGRATIONS, migrateVersion } from './migrations.ts';
 
+test('перенос со схемы 16 не угадывает режим из анкеты и оставляет данные дневника без изменений', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const migration of MIGRATIONS.slice(0, 16)) db.exec(migration);
+  db.exec(`
+    INSERT INTO user_profiles (user_id, time_zone, kcal_goal, protein_goal, fat_goal, carbs_goal, fiber_goal,
+      steps_goal, plan_revision, goal_setup, target_g, start_day, goal_answers) VALUES
+      (1,'Asia/Barnaul',2050,90,60,225,24,8000,7,'done',70000,'2026-12-27',
+       '{"sex":"f","age":31,"height":171.5,"weight":75.25,"level":2,"intent":"keep"}');
+    INSERT INTO user_profiles (user_id, time_zone, goal_setup) VALUES (2,'UTC','skipped');
+    INSERT INTO goal_versions VALUES (1,'2026-12-27',1800,90,60,225,24,8000),(1,'2026-12-28',2050,90,60,225,24,8000);
+    INSERT INTO daily_steps VALUES (1,'2026-12-27',7310);
+    INSERT INTO weight_entries VALUES (1,'2026-12-27',75250);
+    INSERT INTO entries VALUES (12,1,'2026-12-27','2026-12-27T03:04:05.000Z','чай','Asia/Barnaul');
+    INSERT INTO food VALUES (24,12,'чай','200 мл',5,NULL,0,1,NULL,NULL);
+  `);
+  const before = db.prepare('SELECT * FROM user_profiles ORDER BY user_id').all();
+  const history = () => ['goal_versions', 'daily_steps', 'weight_entries', 'entries', 'food']
+    .map(name => db.prepare('SELECT * FROM ' + name).all());
+  const records = history();
+  migrateVersion(db, 17, () => assert.fail('В версии 17 история не должна зависеть от даты обновления'));
+  const profiles = db.prepare('SELECT * FROM user_profiles ORDER BY user_id').all();
+  assert.deepEqual(profiles.map(row => ({ ...row })), before.map(row => ({ ...row, plan_settings: null })));
+  assert.deepEqual(history(), records);
+  assert.throws(() => db.exec("UPDATE user_profiles SET plan_settings = '[]'"), /CHECK/);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok');
+});
+
 test('перенос целей со схемы 15 начинает историю с местной даты перехода, прежним участникам вес скрыт', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());

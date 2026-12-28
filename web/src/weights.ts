@@ -1,4 +1,4 @@
-import type { Measurement } from './api'
+import type { Measurement, Plan } from './api'
 import { dateLabel, shiftDay } from './diary'
 
 const kilograms = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 2 })
@@ -25,6 +25,14 @@ export function weightProgress(start: number | undefined, target: number | null,
     percent: Math.min(100, Math.max(0, 100 * ratio)),
     label: left > 0 ? 'До цели ' + kg(left) + ' кг' : 'Цель достигнута',
   }
+}
+
+// Режим питания и направление к цели могут различаться, например после смены плана.
+export function offerMaintenance({ start, targetG, latest, settings }: Pick<Plan, 'start' | 'targetG' | 'latest' | 'settings'>) {
+  if (!start || !latest || targetG === null) return false
+  if (settings.mode === 'lose') return start.weightG >= targetG && latest.weightG <= targetG
+  if (settings.mode === 'gain') return start.weightG <= targetG && latest.weightG >= targetG
+  return false
 }
 
 export type Period = 7 | 30 | 90

@@ -5,7 +5,7 @@ import type { Day, Diary } from '../api'
 import { calories, complete, dailyProgress, goalProgress, quantity } from '../diary'
 import SaladArt from './SaladArt.vue'
 
-const props = defineProps<{ day: Day; diary: Diary }>()
+const props = defineProps<{ day: Day; diary: Pick<Diary, 'today' | 'visible' | 'dayGoals' | 'steps'> }>()
 defineEmits<{ steps: [] }>()
 const history = computed(() => props.day.day !== props.diary.today)
 const visible = computed(() => props.diary.visible)
@@ -19,7 +19,7 @@ const macros = [
   { name: 'Углеводы', value: 'carbs', known: 'carbsKnown', icon: Wheat },
 ] as const
 const nutrients = computed(() => macros.filter(n => visible.value[n.value]).map(n => {
-  const value = props.day[n.value]
+  const value = noRecords.value ? null : props.day[n.value]
   const incomplete = props.day[n.known] < props.day.foodCount
   const target = noRecords.value ? null : targets.value?.macroGoals[n.value] ?? null
   const progress = incomplete ? null : goalProgress(value, target)
@@ -31,6 +31,10 @@ const progress = computed(() => noRecords.value ? null : dailyProgress(props.day
 const partialFiber = computed(() => props.day.fiberKnown < props.day.foodCount)
 const fiberProgress = computed(() => noRecords.value || partialFiber.value ? null : goalProgress(props.day.fiber, targets.value?.fiberGoal ?? null))
 const stepsProgress = computed(() => goalProgress(props.diary.steps, targets.value?.stepsGoal ?? null))
+function balanceLabel(left: number) {
+  if (left < 0) return 'Сверх цели'
+  return history.value ? 'Ниже цели' : 'Осталось'
+}
 </script>
 
 <template>
@@ -43,16 +47,15 @@ const stepsProgress = computed(() => goalProgress(props.diary.steps, targets.val
       <div class="energy-info">
         <div class="energy-label"><Flame :size="17" fill="currentColor" :stroke-width="1.7" /> Съедено</div>
         <div class="energy-total" :class="{ 'long-number': (day.kcal || 0) >= 10000 }">
-          {{ quantity(calories(day)) }} <span>ккал</span>
+          {{ quantity(noRecords ? null : calories(day)) }} <span>ккал</span>
         </div>
         <template v-if="progress">
-          <p v-if="history">За весь день</p>
-          <p v-else-if="progress.left === 0">Цель достигнута</p>
-          <p v-else>{{ progress.left > 0 ? 'Осталось' : 'Сверх цели' }} <b>{{ quantity(Math.abs(progress.left)) }} ккал</b></p>
+          <p v-if="progress.left === 0">Цель достигнута</p>
+          <p v-else>{{ balanceLabel(progress.left) }} <b>{{ quantity(Math.abs(progress.left)) }} ккал</b></p>
         </template>
-        <p v-else-if="!history && !goal">Цели задаются в профиле</p>
-        <p v-else-if="!complete(day)">По известным данным</p>
-        <p v-else>{{ day.foodCount === 0 ? 'Нет записей' : 'За весь день' }}</p>
+        <p v-else-if="noRecords">Нет записей</p>
+        <p v-else-if="!complete(day)">{{ day.kcalKnown ? 'По известным данным' : 'Калорийность неизвестна' }}</p>
+        <p v-else>{{ history ? 'Без цели на этот день' : 'Цель не задана' }}</p>
       </div>
       <div v-if="progress" class="progress-ring">
         <svg viewBox="0 0 124 124" aria-hidden="true">
@@ -62,7 +65,7 @@ const stepsProgress = computed(() => goalProgress(props.diary.steps, targets.val
             transform="rotate(-90 62 62)" pathLength="100" :stroke-dasharray="Math.min(progress.percent, 100) + ' 100'" />
         </svg>
         <strong :class="{ compact: progress.percent > 999 }">{{ progress.percent }}%</strong>
-        <span>из {{ quantity(goal) }}</span>
+        <span>Цель {{ quantity(goal) }}</span>
       </div>
       <SaladArt v-else class="salad-art" />
     </div>
@@ -76,16 +79,16 @@ const stepsProgress = computed(() => goalProgress(props.diary.steps, targets.val
           {{ quantity(n.amount) }}<sup v-if="n.incomplete && n.amount !== null">*</sup>
           <span v-if="n.progress"> / {{ quantity(n.target) }} г</span><span v-else-if="n.amount !== null"> г</span>
         </strong>
-        <small v-if="n.progress && !history">
+        <small v-if="n.progress">
           <template v-if="!n.progress.left">Цель достигнута</template>
-          <template v-else>{{ n.progress.left > 0 ? 'Осталось' : 'Сверх цели' }} {{ quantity(Math.abs(n.progress.left)) }} г</template>
+          <template v-else>{{ balanceLabel(n.progress.left) }} {{ quantity(Math.abs(n.progress.left)) }} г</template>
         </small>
         <small v-else-if="!n.progress && hasTargets">{{ n.incomplete ? 'Мало данных' : 'Без цели' }}</small>
       </div>
     </div>
     <div v-if="partial || (visible.kcal && !complete(day))" class="unknown">
       <p v-if="partial">БЖУ известны не для всех блюд. Учтены только известные значения.</p>
-      <p v-if="visible.kcal && !complete(day)">Калорийность указана для {{ day.kcalKnown }} из {{ day.foodCount }} блюд.</p>
+      <p v-if="visible.kcal && !complete(day)">Блюд с известной калорийностью — {{ day.kcalKnown }} из {{ day.foodCount }}.</p>
     </div>
   </section>
   <div v-if="visible.fiber || visible.steps" class="extra-metrics">
@@ -94,10 +97,10 @@ const stepsProgress = computed(() => goalProgress(props.diary.steps, targets.val
       <div v-if="fiberProgress" class="track" aria-hidden="true">
         <div :style="{ width: Math.min(100, fiberProgress.percent) + '%' }"></div>
       </div>
-      <strong v-if="day.fiber !== null">
+      <strong v-if="!noRecords && day.fiber !== null">
         {{ quantity(day.fiber) }}<span><template v-if="fiberProgress"> / {{ quantity(targets?.fiberGoal ?? null) }}</template> г</span>
       </strong>
-      <small v-if="partialFiber">{{ day.fiberKnown ? 'По ' + day.fiberKnown + ' из ' + day.foodCount + ' блюд' : 'Нет данных' }}</small>
+      <small v-if="noRecords || partialFiber">{{ day.fiberKnown ? 'По ' + day.fiberKnown + ' из ' + day.foodCount + ' блюд' : 'Нет данных' }}</small>
     </article>
     <button v-if="visible.steps" class="paper steps" aria-label="Записать шаги" aria-describedby="steps-value" @click="$emit('steps')">
       <span class="extra-head"><Footprints :size="17" />Шаги<Pencil class="ml-auto" :size="13" /></span>

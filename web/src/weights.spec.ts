@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
-import { kg, parseWeight, shortDate, weightProgress, weightSeries } from './weights'
+import type { Plan } from './api'
+import { kg, offerMaintenance, parseWeight, shortDate, weightProgress, weightSeries } from './weights'
 
 test('килограммы с точкой или запятой превращаются в целые граммы без потери точности', () => {
   for (const [input, grams] of [['1', 1000], [' 75,4 ', 75_400], ['69.01', 69_010], ['999,99', 999_990]] as const) {
@@ -22,6 +23,29 @@ test('прогресс одинаково учитывает набор и сн�
   expect(weightProgress(70_000, null, 69_000)).toBeNull()
   expect(weightProgress(undefined, 80_000, 69_000)).toBeNull()
   expect(weightProgress(70_000, 80_000, undefined)).toBeNull()
+})
+
+test('предложение поддержания учитывает режим, направление и только последний замер', () => {
+  const plan = (mode: Plan['settings']['mode'], start: number, latest: number) => ({
+    settings: { mode, calorieSource: null, ratios: null },
+    start: { day: '2027-01-01', weightG: start },
+    latest: { day: '2027-01-02', weightG: latest },
+    targetG: 75_000,
+  })
+  expect(offerMaintenance(plan('lose', 78_000, 75_010))).toBe(false)
+  expect(offerMaintenance(plan('lose', 78_000, 75_000))).toBe(true)
+  expect(offerMaintenance(plan('lose', 78_000, 74_950))).toBe(true)
+  expect(offerMaintenance(plan('gain', 73_000, 74_990))).toBe(false)
+  expect(offerMaintenance(plan('gain', 73_000, 75_000))).toBe(true)
+  expect(offerMaintenance(plan('gain', 73_000, 75_010))).toBe(true)
+  expect(offerMaintenance(plan('lose', 73_000, 74_500))).toBe(false)
+  expect(offerMaintenance(plan('gain', 78_000, 76_500))).toBe(false)
+  expect(offerMaintenance(plan('keep', 78_000, 75_000))).toBe(false)
+  expect(offerMaintenance(plan(null, 78_000, 75_000))).toBe(false)
+  const reached = plan('lose', 78_000, 75_000)
+  expect(offerMaintenance({ ...reached, targetG: null })).toBe(false)
+  expect(offerMaintenance({ ...reached, start: null })).toBe(false)
+  expect(offerMaintenance({ ...reached, latest: null })).toBe(false)
 })
 
 test('график показывает только реальные измерения за выбранные календарные дни', () => {
