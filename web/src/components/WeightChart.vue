@@ -117,6 +117,7 @@ function boundary(index: number) {
     </span>
     <ChevronRight class="chevron" :size="18" />
   </button>
+  <slot name="goalAction" />
 
   <div class="heading">
     <h2>Измерения</h2>
